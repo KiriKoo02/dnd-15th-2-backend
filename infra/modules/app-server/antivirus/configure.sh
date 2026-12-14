@@ -279,6 +279,9 @@ if [ "$result" = clean ] || [ "$result" = infected ]; then
 fi
 exit 0
 EOF
+  # D-8-R1 §3.1: clamscan의 access(R_OK) 사전 검사에도 읽기 권한이 적용되도록 SecureBits를 설정한다.
+  # 비특권 사용자와 단일 capability를 유지하고 파서에 불필요한 시스템 호출을 제한한다.
+  # @system-service가 허용하는 io_uring은 소켓 생성 제한을 거치지 않으므로 별도로 차단한다.
   write_file "$UNIT_DIR/qello-clamscan.service" 0644 root:root <<'EOF'
 [Unit]
 Description=Qello ClamAV daily scan
@@ -287,8 +290,23 @@ Type=oneshot
 User=qello-av
 AmbientCapabilities=CAP_DAC_READ_SEARCH
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+SecureBits=no-setuid-fixup
 PrivateNetwork=yes
 NoNewPrivileges=yes
+LimitCORE=0
+RestrictAddressFamilies=none
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @keyring
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+RestrictNamespaces=yes
+ProtectProc=invisible
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=/var/lib/qello-av /var/log/qello-av

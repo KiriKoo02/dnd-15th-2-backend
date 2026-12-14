@@ -11,6 +11,55 @@ mock_provider "aws" {
 }
 
 variables {
+  # D-8-R1 §11.1: 뒤에 추가한 지시어가 앞의 제한을 초기화할 수 있어 unit 전체를 순서대로 비교한다.
+  expected_clamscan_unit = [
+    "[Unit]",
+    "Description=Qello ClamAV daily scan",
+    "[Service]",
+    "Type=oneshot",
+    "User=qello-av",
+    "AmbientCapabilities=CAP_DAC_READ_SEARCH",
+    "CapabilityBoundingSet=CAP_DAC_READ_SEARCH",
+    "SecureBits=no-setuid-fixup",
+    "PrivateNetwork=yes",
+    "NoNewPrivileges=yes",
+    "LimitCORE=0",
+    "RestrictAddressFamilies=none",
+    "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service",
+    "SystemCallFilter=~@privileged @resources @keyring",
+    "SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register",
+    "RestrictNamespaces=yes",
+    "ProtectProc=invisible",
+    "PrivateDevices=yes",
+    "PrivateIPC=yes",
+    "ProtectClock=yes",
+    "ProtectHostname=yes",
+    "RestrictRealtime=yes",
+    "LockPersonality=yes",
+    "ProtectSystem=strict",
+    "ProtectHome=read-only",
+    "ReadWritePaths=/var/lib/qello-av /var/log/qello-av",
+    "ProtectKernelModules=yes",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes",
+    "RestrictSUIDSGID=yes",
+    "Slice=qello-av.slice",
+    "Nice=19",
+    "IOSchedulingClass=idle",
+    "CPUQuota=50%",
+    "MemoryHigh=1G",
+    "MemoryMax=1536M",
+    "MemorySwapMax=2G",
+    "OOMScoreAdjust=1000",
+    "TimeoutStartSec=4h",
+    "StateDirectory=qello-av",
+    "LogsDirectory=qello-av",
+    "ExecStart=/usr/local/sbin/qello-clamscan",
+    "ExecStopPost=/usr/local/sbin/qello-clamscan-record",
+  ]
+
   project_prefix                                   = "example"
   name                                             = "server"
   vpc_id                                           = "vpc-00000000"
@@ -75,6 +124,26 @@ run "document_is_a_command_document" {
   assert {
     condition     = aws_ssm_document.antivirus[0].name == "example-server-antivirus"
     error_message = "문서 이름은 project_prefix 접두사를 따라야 한다. bootstrap 정책이 이 접두사로 범위를 제한한다."
+  }
+}
+
+run "clamscan_service_is_written_once_with_the_approved_sandbox" {
+  command = plan
+
+  assert {
+    condition = length([
+      for line in jsondecode(aws_ssm_document.antivirus[0].content).mainSteps[0].inputs.runCommand :
+      line if can(regex("^\\s*write_file\\s+\\S*/qello-clamscan\\.service[\"']?\\s", line))
+    ]) == 1
+    error_message = "SSM 문서에서 qello-clamscan.service는 한 번만 작성해야 한다."
+  }
+
+  assert {
+    condition = try(split("\n", regex(
+      "(?ms)^  write_file \"\\$UNIT_DIR/qello-clamscan\\.service\" 0644 root:root <<'EOF'\n(.*?)\nEOF$",
+      join("\n", jsondecode(aws_ssm_document.antivirus[0].content).mainSteps[0].inputs.runCommand)
+    )[0]), []) == tolist(var.expected_clamscan_unit)
+    error_message = "정기 검사 unit의 권한·격리·자원 제한과 실행 명령이 D-8-R1 §3.1과 일치해야 한다."
   }
 }
 
