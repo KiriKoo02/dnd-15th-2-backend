@@ -24,12 +24,23 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
-import urllib.error
 import urllib.request
+from datetime import datetime
+from http.client import HTTPException
 
 
-def request_json(url: str, token: str) -> object:
+SHA = re.compile(r"[0-9a-f]{40}")
+UTC_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.exit(2, "Invalid approval arguments.\n")
+
+
+def request_json(url: str, token: str) -> tuple[object, bool]:
     request = urllib.request.Request(
         url,
         headers={
@@ -40,42 +51,87 @@ def request_json(url: str, token: str) -> object:
         },
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
+        return json.load(response), 'rel="next"' in response.headers.get("Link", "")
+
+
+def all_reviews(base: str, token: str) -> list[dict]:
+    # GitHub returns reviews chronologically. Never send a token to a URL from a Link header.
+    reviews = []
+    seen = set()
+    page = 1
+    expected_more = False
+    while True:
+        batch, more = request_json(f"{base}/reviews?per_page=100&page={page}", token)
+        if not isinstance(batch, list) or len(batch) > 100 or (more and len(batch) != 100):
+            raise ValueError("Incomplete review page")
+        if expected_more and not batch:
+            raise ValueError("Missing review page")
+        for review in batch:
+            ident = review.get("id") if isinstance(review, dict) else None
+            if type(ident) is not int or ident <= 0 or ident in seen:
+                raise ValueError("Invalid or repeated review")
+            seen.add(ident)
+        reviews.extend(batch)
+        # Check the next page even if a full page arrived without pagination metadata.
+        if len(batch) < 100:
+            return reviews
+        expected_more = more
+        page += 1
+
+
+def login(value: object) -> str:
+    name = value.get("login") if isinstance(value, dict) else None
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+(?:\[bot\])?", name):
+        raise ValueError("Missing GitHub user")
+    return name.lower()
 
 
 def latest_reviews(reviews: list) -> dict[str, dict]:
     latest: dict[str, dict] = {}
     for review in reviews:
-        login = ((review.get("user") or {}).get("login")) or ""
-        if not login:
-            continue
-        previous = latest.get(login.lower())
-        if previous is None or (review.get("submitted_at") or "") >= (
-            previous.get("submitted_at") or ""
-        ):
-            latest[login.lower()] = review
+        if not isinstance(review, dict):
+            raise ValueError("Invalid review")
+        name = login(review.get("user"))
+        if review.get("state") not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED"):
+            raise ValueError("Missing or unrecognized review state")
+        if not isinstance(review.get("submitted_at"), str) or not isinstance(review.get("commit_id"), str):
+            raise ValueError("Missing submission or commit")
+        # strptime accepts unpadded months and days, which break chronological string comparisons.
+        if not UTC_TIMESTAMP.fullmatch(review["submitted_at"]):
+            raise ValueError("Noncanonical review timestamp")
+        datetime.strptime(review["submitted_at"], "%Y-%m-%dT%H:%M:%SZ")
+        if not SHA.fullmatch(review["commit_id"]):
+            raise ValueError("Invalid review commit")
+        previous = latest.get(name)
+        if previous is None or review["submitted_at"] >= previous["submitted_at"]:
+            latest[name] = review
     return latest
 
 
 def verify(pull: dict, reviews: list, required: list[str], commit_sha: str,
            base_branch: str) -> tuple[int, str]:
-    if not pull.get("merged"):
+    if not isinstance(pull, dict) or not isinstance(reviews, list):
+        return 2, "Unexpected GitHub response."
+    if pull.get("merged") is not True:
         return 1, "Apply requires a merged infrastructure PR."
-    if ((pull.get("base") or {}).get("ref")) != base_branch:
-        return 1, f"The PR must target {base_branch}."
+    if not isinstance(pull.get("base"), dict) or pull["base"].get("ref") != base_branch:
+        return 1, "The PR must target the default branch."
 
     merge_commit = pull.get("merge_commit_sha") or ""
-    if not merge_commit:
+    if not isinstance(merge_commit, str) or not SHA.fullmatch(merge_commit):
         return 1, "The PR has no merge commit."
     if merge_commit != commit_sha:
         return 1, "The requested commit is not that PR's merge commit."
 
-    head_sha = ((pull.get("head") or {}).get("sha")) or ""
-    if not head_sha:
+    head_sha = pull["head"].get("sha") if isinstance(pull.get("head"), dict) else None
+    if not isinstance(head_sha, str) or not SHA.fullmatch(head_sha):
         return 1, "The PR has no head commit."
 
-    author = (((pull.get("user") or {}).get("login")) or "").lower()
-    latest = latest_reviews(reviews)
+    try:
+        author = login(pull.get("user"))
+        latest = latest_reviews(reviews)
+    except ValueError:
+        return 2, "Incomplete GitHub approval evidence."
     for name in required:
         review = latest.get(name.lower())
         if not review or review.get("state") != "APPROVED":
@@ -87,16 +143,16 @@ def verify(pull: dict, reviews: list, required: list[str], commit_sha: str,
         # author) must not count as independent review.
         if name.lower() == author:
             continue
-        return 0, f"Merged PR approved by {name}, who is not its author."
+        return 0, "Merged PR approved by a required reviewer other than its author."
 
     return 1, (
         "No approval of the merged PR head from a reviewer other than its "
-        "author, among: " + ", ".join(required)
+        "author was found."
     )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = Parser(allow_abbrev=False)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--pr-number", required=True, type=int)
     parser.add_argument("--required-reviewers", nargs="+", required=True)
@@ -108,15 +164,17 @@ def main() -> int:
         print("GitHub workflow token is unavailable.", file=sys.stderr)
         return 2
 
+    if args.pr_number <= 0 or not SHA.fullmatch(args.commit_sha):
+        print("Invalid PR number or commit SHA.", file=sys.stderr)
+        return 2
     base = f"https://api.github.com/repos/{args.repository}/pulls/{args.pr_number}"
     try:
-        pull = request_json(base, token)
-        reviews = request_json(f"{base}/reviews?per_page=100", token)
-    except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError):
-        print("Unable to verify approvals.", file=sys.stderr)
-        return 2
-    if not isinstance(pull, dict) or not isinstance(reviews, list):
-        print("Unexpected GitHub response.", file=sys.stderr)
+        pull, _ = request_json(base, token)
+        if not isinstance(pull, dict) or type(pull.get("number")) is not int or pull["number"] != args.pr_number:
+            raise ValueError("Unexpected PR")
+        reviews = all_reviews(base, token)
+    except (OSError, HTTPException, ValueError):
+        print("Unable to verify all GitHub approval evidence.", file=sys.stderr)
         return 2
 
     code, message = verify(

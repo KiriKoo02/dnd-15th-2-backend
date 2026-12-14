@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       terraform_dir:
-        description: "적용할 Terraform root module 경로(infra/ 하위, backend 블록 필요)"
+        description: "승인된 루트 경로(infra/environments/dev/storage 또는 infra/environments/dev/test-server)"
         required: true
         type: string
       commit_sha:
@@ -31,69 +31,91 @@ permissions:
   contents: read
 
 jobs:
-  # 게이트 검사는 기본 branch의 스크립트로 수행한다. 대상 commit을 checkout한
-  # 뒤 그 안의 가드 스크립트를 실행하면 검사 대상이 검사 도구를 바꿀 수 있다.
+  # 검증 코드는 기본 브랜치에서 가져온다. 검토 대상은 다른 경로에서 데이터로만 읽는다.
   guard:
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
+    outputs:
+      commit: ${{ steps.checked.outputs.commit }}
+      tree: ${{ steps.checked.outputs.tree }}
+      root: ${{ steps.checked.outputs.root }}
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      PR_NUMBER: ${{ inputs.pr_number }}
+      COMMIT_SHA: ${{ inputs.commit_sha }}
+      PLAN_SHA256: ${{ inputs.plan_sha256 }}
+      TF_DIR: ${{ inputs.terraform_dir }}
     steps:
-      - name: Checkout default branch
-        uses: actions/checkout@v5
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-
-      - name: Require the apply kill switch to be enabled
+      - name: Require the default branch, valid inputs and the apply kill switch
         env:
           INFRA_APPLY_ENABLED: ${{ vars.INFRA_APPLY_ENABLED }}
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${INFRA_APPLY_ENABLED:-false}" != "true" ]; then
-            echo "INFRA_APPLY_ENABLED repository variable is not set to true." >&2
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" || "${INFRA_APPLY_ENABLED:-false}" != true ]]; then
+            echo "Apply is disabled or dispatch did not use the default branch." >&2
+            exit 1
+          fi
+          if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ || ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ || ! "$PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid PR number, merge commit or plan hash." >&2
             exit 1
           fi
 
-      - name: Validate confirmation phrase and Terraform path
-        run: >-
-          python scripts/confirm-infra-apply.py
-          --pr-number "${{ inputs.pr_number }}"
-          --confirmation "${{ inputs.confirmation }}"
-          --terraform-dir "${{ inputs.terraform_dir }}"
+      - name: Checkout trusted guard scripts
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          path: guard
+          persist-credentials: false
 
-      # 승인 증거는 머지된 실제 인프라 PR에 있다. 예전에는 열린 임시 PR의
-      # head에 승인을 요구해서, 적용할 코드가 바뀔 때마다 rebase가 head를
-      # 바꾸고 승인이 무효가 되는 반복이 있었다(#281). commit SHA 대조도
-      # 별도 step으로 중복돼 있어 이 스크립트 하나로 합쳤다 — 머지 여부,
-      # base 브랜치, 작성자가 아닌 소유자의 승인, merge commit 일치를 모두
-      # 한곳에서 검증한다.
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+
+      # 머지와 최종 head의 승인 이력을 먼저 검증한다. 대상 커밋의 코드는 실행하지 않는다.
       - name: Require an owner-approved merged PR for this commit
+        working-directory: guard
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: >-
-          python scripts/verify-infra-approvals.py
-          --repository "${{ github.repository }}"
-          --pr-number "${{ inputs.pr_number }}"
-          --required-reviewers Byuntil tkv00
-          --commit-sha "${{ inputs.commit_sha }}"
-          --base-branch "${{ github.event.repository.default_branch }}"
-
-      # bootstrap처럼 backend 블록이 없는 스택을 이 workflow로 적용하면 원격
-      # State 대신 빈 로컬 State로 실행되어 기존 리소스를 다시 만들려 한다.
-      - name: Require a remote backend in the target stack
-        env:
-          TF_DIR: ${{ inputs.terraform_dir }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! grep -Rqs 'backend "s3"' "${TF_DIR}"; then
-            echo "Target stack has no S3 backend block." >&2
-            exit 1
-          fi
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          python -I -B scripts/verify-infra-approvals.py \
+            --repository="$GITHUB_REPOSITORY" --pr-number="$PR_NUMBER" \
+            --required-reviewers Byuntil tkv00 \
+            --commit-sha="$COMMIT_SHA" --base-branch="$DEFAULT_BRANCH"
+
+      - name: Install pinned guard dependencies
+        working-directory: guard
+        run: >-
+          python -I -m pip install --require-hashes --only-binary=:all: -r scripts/infra-guard-requirements.txt
+
+      - name: Checkout the approved source for inspection
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.commit_sha }}
+          path: target
+          persist-credentials: false
+
+      - name: Validate confirmation, approved source and remote backend
+        id: checked
+        working-directory: guard
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$GITHUB_WORKSPACE/target"
+          python -I -B scripts/confirm-infra-apply.py \
+            --pr-number="$PR_NUMBER" --confirmation="$CONFIRMATION" \
+            --target-root="$target" --terraform-dir="$TF_DIR" \
+            --commit-sha="$COMMIT_SHA" --plan-sha256="$PLAN_SHA256"
+          tree="$(git -C "$target" rev-parse 'HEAD^{tree}')"
+          printf 'commit=%s\ntree=%s\nroot=%s\n' "$COMMIT_SHA" "$tree" "$TF_DIR" >> "$GITHUB_OUTPUT"
 
   apply:
     needs: guard
@@ -133,9 +155,32 @@ jobs:
       TF_VAR_media_bucket_kms_key_arn: ${{ secrets.MEDIA_BUCKET_KMS_KEY_ARN }}
     steps:
       - name: Checkout the approved commit
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ inputs.commit_sha }}
+          ref: ${{ needs.guard.outputs.commit }}
+          persist-credentials: false
+
+      # Environment 승인 대기 중 브랜치 이동이나 검사 대상 변경을 감지하면 AWS 인증 전에 멈춘다.
+      - name: Recheck the approved source and default branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKED_COMMIT: ${{ needs.guard.outputs.commit }}
+          CHECKED_TREE: ${{ needs.guard.outputs.tree }}
+          CHECKED_ROOT: ${{ needs.guard.outputs.root }}
+        run: |
+          set -euo pipefail
+          branch="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.default_branch' 2>/dev/null)"
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq '.object.sha' 2>/dev/null)"
+          head="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          dirty="$(git status --porcelain --untracked-files=all --ignored)"
+          if [[ "$GITHUB_REF" != "refs/heads/$branch" || "$GITHUB_SHA" != "$tip" ||
+                "$head" != "$CHECKED_COMMIT" || "$tree" != "$CHECKED_TREE" ||
+                -z "$CHECKED_ROOT" || "$TF_DIR" != "$CHECKED_ROOT" || -n "$dirty" ]]; then
+            echo "The default branch or approved source changed. Review the deployment again." >&2
+            exit 1
+          fi
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
