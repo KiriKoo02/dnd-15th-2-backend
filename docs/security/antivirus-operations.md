@@ -27,11 +27,12 @@ Issue #393)을 따른다.
 
 | 항목 | 내용 |
 | --- | --- |
-| 설치·구성 | Terraform이 만든 SSM State Manager association이 생성 직후와 매일 06:00 KST(State Manager cron을 UTC로 해석한다는 가정. apply 후 첫 정기 실행 시각으로 확인한다)에 SSM 문서 `…-antivirus`를 실행해 구성을 다시 적용하고 운영 상태를 판정한다 |
+| 설치·구성 | Terraform이 만든 SSM State Manager association이 생성·변경 직후와 매일 06:00 KST에 SSM 문서 `…-antivirus`를 실행해 구성을 다시 적용하고 운영 상태를 판정한다 |
 | 패키지 | AL2023 `clamav1.4`, `clamav1.4-freshclam`. 매일 최신 AL2023 릴리스의 패치 버전으로 올린다. 다른 패키지가 함께 바뀌는 갱신은 실행하지 않고 실패로 알린다 |
 | 시그니처 업데이트 | `qello-freshclam.timer`, 2시간마다(하루 12회), HTTPS, 비특권 사용자 |
-| 정기 검사 | `qello-clamscan.timer`, 매일 03:30 KST. 꺼져 있던 동안 놓친 검사는 부팅 후 실행. 전용 사용자 `qello-av`(읽기 권한만), 네트워크 차단 |
-| 검사 범위 | 루트 파일시스템, `/tmp`, `/data`(`/data/postgres` 제외). S3 미디어 버킷은 대상이 아니다. 100 MiB 넘는 파일과 400 MiB 넘는 아카이브 내용은 건너뛴다 |
+| 정기 검사 | `qello-clamscan.timer`, 매일 03:30 KST부터 최대 10분 지연 후 실행. 꺼져 있던 동안 놓친 검사는 부팅 후 실행 |
+| 검사 권한 | 전용 사용자 `qello-av`에 `CAP_DAC_READ_SEARCH`만 부여한다. `SecureBits=no-setuid-fixup`으로 파일을 열기 전 `access()` 검사에도 읽기 권한을 반영한다. 네트워크를 격리하고 소켓 생성·io_uring·namespace 사용을 제한한다 |
+| 검사 범위 | 루트 파일시스템(Docker 이미지 레이어 포함), `/tmp`, `/data`(`/data/postgres` 제외). S3 미디어 버킷은 대상이 아니다. 100 MiB 넘는 파일과 400 MiB 넘는 아카이브 내용은 건너뛴다 |
 | 탐지 시 동작 | 기록만 한다. 파일을 옮기거나 지우지 않는다 |
 | 로그 | `/var/log/clamav/freshclam.log`, `/var/log/qello-av/scan.log`(logrotate 주 1회, 12주 보관). 검사 상태는 `/var/lib/qello-av/`, 시그니처 업데이트 성공 시각은 `/var/lib/qello-freshclam/ok` |
 | 메모리 | 백신 전용 스왑 2 GiB. 앱·DB 컨테이너는 스왑을 쓰지 않는다(위치정보가 디스크에 남지 않게) |
@@ -92,7 +93,7 @@ ClamAV 관련 공지가 나오면 그날 바로 아래 중 하나를 한다.
 | --- | --- | --- |
 | `SIGNATURE_STALE`, freshclam 429 | `freshclam.log` | 요청 과다. 주기를 늘리지 말고 다음 실행을 기다린다 |
 | `SIGNATURE_STALE`, freshclam 403 또는 차단 | `freshclam.log`, `clamscan --version` | 엔진 버전이 지원 종료됐거나 오래됐다. association을 다시 실행해 패치를 올린다 |
-| `SCAN_ERROR` | `journalctl -u qello-clamscan.service` | 메모리 여유를 기록하고 D-8 §4.3 대안을 다시 검토한다 |
+| `SCAN_ERROR` | `sudo journalctl -u qello-clamscan.service`의 종료 사유와 검사 요약 | `SIGSYS` 또는 `status=31/SYS`이면 시스템 호출 필터와 엔진 버전의 호환성을 검토한다. 종료 코드 2이면 오류 수와 §2.6의 권한 설정을 확인한다. OOM·시간 초과는 메모리와 소요 시간을 기록하고 D-8 §4.3을 검토한다 |
 | `SCAN_STALE` | `systemctl list-timers 'qello-*'` | 타이머가 꺼졌거나 서버가 오래 꺼져 있었다. association을 다시 실행한다 |
 | `DNF_UNEXPECTED_DEPS` | association 출력의 패키지 목록 | OS 패치(D-3 §7 Patching)와 함께 사람이 처리한다 |
 | `ROOT_DISK_LOW` | association 출력 | 이미지 정리나 루트 볼륨 확장을 결정한다 |
@@ -102,9 +103,38 @@ ClamAV 관련 공지가 나오면 그날 바로 아래 중 하나를 한다.
 
 ### 2.6 증빙 캡처(신고서용)
 
-apply 직후에는 정기 검사가 아직 한 번도 돌지 않았을 수 있다. 캡처 전에 Session Manager에서
-`sudo systemctl start qello-clamscan.service`로 검사를 한 번 실행하고, 끝난 뒤 association을 다시 실행해
-Success를 확인한다. 검사 중 `systemctl status qello-clamscan.service`의 Memory 값과 `free -m`, 끝난 뒤 `journalctl -u qello-clamscan.service`의 시작·종료 시각을 D-8 §10 실측값으로 기록한다.
+apply 직후 첫 association에는 이전 검사 결과가 남을 수 있다. Session Manager에서 다음 순서로 확인한다.
+
+1. `sudo qello-av-status`로 이전 결과와 시각을 기록한다. `scan_running: yes`이면 끝날 때까지 기다린다.
+   `systemctl show qello-clamscan.service -p User -p SecureBits -p CapabilityBoundingSet -p AmbientCapabilities -p NoNewPrivileges`로
+   `qello-av`, `no-setuid-fixup`(값 4), 단일 읽기 capability와 `NoNewPrivileges=yes`를 확인한다.
+   나머지 보호 설정은 [D-8-R1 §11.3](../reports/infrastructure/gh-411-D-8-R1.md#113-apply-후사람)에 따라 확인한다.
+2. `sudo systemctl start --no-block qello-clamscan.service`로 한 번 시작한다. 실행 중 아래 명령을 30초마다 확인한다.
+   경로가 비어 있으면 검사 종료 여부를 먼저 확인한다. 종료 시 cgroup이 사라질 수 있으므로 마지막 관측 시각을 함께 적는다.
+
+   ```bash
+   systemctl status qello-clamscan.service
+   free -m
+   cg=$(systemctl show qello-clamscan.service -p ControlGroup --value)
+   if [ -n "$cg" ]; then
+     dir="/sys/fs/cgroup$cg"
+     if [ -r "$dir/memory.peak" ]; then
+       cat "$dir/memory.peak"
+     else
+       cat "$dir/memory.current"
+     fi
+     cat "$dir/memory.swap.current" "$dir/memory.events"
+   fi
+   ```
+
+3. `sudo journalctl -u qello-clamscan.service`에서 이번 실행의 시작·종료 시각, 검사 파일 수·용량, 감염 수와 오류 합계를 확인한다.
+   로그 회전 직후에는 `scan.log`가 비어 있을 수 있다. 검사 요약이 온전할 때만 `Total errors` 생략을 오류 0건으로 본다.
+   `--infected`가 개별 오류 경로를 숨기므로 `Access denied` 문구만으로 판단하지 않는다.
+4. 종료 코드 0, 오류·감염 0건, `sudo qello-av-status`의 `scan_last_result: clean`과 이번 실행으로 갱신된 `scan_last_ok`를 함께 확인한다.
+   감염과 오류가 겹치면 종료 코드 1이 우선하고 `scan_last_ok`도 갱신된다. 탐지는 §2.4, 오류는 §2.5에 따라 처리한다.
+5. 검사 완료 후 association을 다시 실행해 Success를 확인한다. 다음 정기 검사도 06시 KST 판정 전에 끝나는지 확인한다.
+   검사 중 판정하면 이전 결과가 쓰일 수 있다. 소요 시간, 메모리 최고 관측값(`memory.peak`가 없으면 표본 최댓값으로 표시),
+   스왑·회수 이벤트, 호스트 가용 메모리, 오류 수, 디스크 여유, 앱 지연과 시그니처 갱신 중첩 여부를 D-8-R1 §15에 기록한다.
 
 | 순서 | 화면 | 보여야 할 내용 |
 | --- | --- | --- |
