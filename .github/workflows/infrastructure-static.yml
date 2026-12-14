@@ -8,6 +8,9 @@ on:
       - "scripts/confirm-infra-apply.py"
       - "scripts/verify-infra-approvals.py"
       - "scripts/test-infrastructure-apply-logs.py"
+      - "scripts/infra-guard-requirements.txt"
+      - "scripts/test-infra-apply-target.py"
+      - "scripts/test-infra-approvals.py"
   workflow_dispatch:
 
 permissions:
@@ -31,9 +34,12 @@ jobs:
       - name: Validate workflow gates
         run: python scripts/validate-workflows.py
 
-      - name: Test Apply logs with a simulated CLI
+      - name: Test Apply guards and logs with synthetic inputs
         run: |
           python -m pip install PyYAML==6.0.3
+          python -m pip install --require-hashes --only-binary=:all: -r scripts/infra-guard-requirements.txt
+          python scripts/test-infra-approvals.py
+          python scripts/test-infra-apply-target.py
           python scripts/test-infrastructure-apply-logs.py
 
   terraform:
