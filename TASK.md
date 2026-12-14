@@ -1,80 +1,52 @@
-# GitHub Issue #411 Task Contract
+# GitHub Issue #414 Task Contract
 
-> Generated at: `2026-12-13T23:21:04+09:00`
->
-> 이 파일은 현재 작업 브랜치의 계약이다. 저장소 전역 정책은 `AGENTS.md`를
-> 따른다.
+> Generated at: `2026-12-14T13:35:32+09:00`
 
 ## Work gate
 
-- Title: `test-server 백신 정기 검사 Access denied와 미검사 영역`
-- GitHub Issue: `#411`
-- Branch: `infra/gh-411-clamav-scan-access-denied`
-- Base branch: `main` (`origin/main` `cc1d106f`)
-- IaC: Terraform (SSM 문서 내용 `configure.sh`만 변경, AWS 리소스 추가·삭제 없음)
-- DESIGN-ID: `D-8-R1` (D-8 #393·#396 개정 설계) — `docs/reports/infrastructure/gh-411-D-8-R1.md`
-- 설계 승인 상태: `APPROVED_FOR_BUILD`. 2026-12-14 사용자가 실측 반영과 G-H 진행을 요청하고, 두 후속 초안 등록 후 G-H 구현 및 로컬 검증까지 진행하는 범위에 “진행해”로 승인했다(D-8-R1 rev 3 §12). PR·배포·apply는 포함하지 않는다.
-- GitHub Project #141 후속 초안: H-4 경로 분리 `PVTI_lADOBD3v1M4BfKwozhRHKO8`, H-3 이미지 보관과 디스크 점검 `PVTI_lADOBD3v1M4BfKwozhRHKQM`.
+- GitHub Issue: [#414 Infrastructure Apply 로그 식별자 보호](https://github.com/dnd-side-project/dnd-15th-2-backend/issues/414)
+- Branch: `ci/gh-414-protect-apply-logs` · Base branch: `main` (`origin/main` 6b35ea42)
+- Project #141 · P0 · In Progress · Chore · Sprint 미지정. #413 D-8-R2 S3의 별도 보안 작업이다.
+- 2026-12-14 사용자가 두 이슈 전환 후 로그 보호 구현과 State 설계 진행을 승인했다. 이번 CI 작업의 목적은 식별자 노출 방지다. 실환경 workflow 실행·AWS 변경·승인 규칙 변경은 승인하지 않았다.
+- 2026-12-14 사용자가 기존 변수와 동일한 `TF_STATE_BUCKET`의 보호 환경 신규 등록, 커밋 및 기존 포크의 리뷰용 PR 게시를 추가 승인했다. 기존 Secret 덮어쓰기와 병합은 제외한다.
 
 ## Objective
 
-- test-server ClamAV 정기 검사(`qello-clamscan.service`)가 root 전용 경로 약 7,900건을 `Access denied`로 검사하지 못해 매번 종료 코드 2로 끝나는 문제를 해결한다.
-- 검사 범위를 숨기거나 줄이지 않고 association(`…-antivirus`)이 Success, `qello-av-status`의 `scan_last_ok`가 기록되는 상태로 만든다.
+사람이 실행하는 보호된 워크플로에서 Terraform 실행 메시지, 오류 및 출력값에 포함될 수 있는 식별자가 GitHub 로그에 기록되는 경로를 막는다. 고정한 단계명과 종료 코드로 성공·실패를 구분하고 검토한 해시 대조와 생성·수정·삭제 개수는 보존한다.
 
 ## Scope
 
-- D-8-R1 §15에 변경 전 실측을 기록하고 댓글의 일회성 fdpass 대안과 G-H를 비교한다. 호스트의 별도 권한 비교에서 접근 거부 7,950건이 0건으로 줄었다. 변경 후 전체 검사 결과는 미확인이다.
-- `infra/modules/app-server/antivirus/configure.sh`의 정기 검사 unit과 의도 주석에만 G-H를 적용한다. 비root 사용자·단일 capability·검사 범위·판정·자원 제한은 유지한다.
-- `infra/modules/app-server/tests/antivirus.tftest.hcl`에서 SSM 문서에 들어가는 검사 unit 전체와 작성 횟수를 검증한다.
-- `docs/security/antivirus-operations.md` §2.1·2.5·2.6에 보호 설정, 실패 진단, 실측·증빙 절차를 반영한다.
-- `docs/reports/infrastructure/gh-411-D-8-R1-build.md`에 구현·검증·미확인 항목을 기록한다.
+- `.github/workflows/infrastructure-apply.yml`의 Terraform 초기화·Plan·해시 확인·집계·적용·수렴 확인·임시 파일 정리 단계의 출력만 보호한다. 두 출력 스트림 모두 원문을 공개하지 않는다. 버킷 입력은 기존 변수와 동일한 보호된 Secret을 요구한다. 등록은 기존 값을 그대로 전달하는 신규 등록 한 건으로 한정한다. 해시 계산은 기존과 동일하게 정규화한 resource_changes만 사용한다.
+- `scripts/test-infrastructure-apply-logs.py`는 실제 workflow의 셸 단계를 임시 디렉터리에서 합성 프로그램과 결합해 검증한다. 테스트는 AWS·실제 Terraform·운영 비밀값 없이 실행한다.
+- `.github/workflows/infrastructure-static.yml`에 이 테스트를 연결한다. 이슈와 관련된 문서, 실행 근거, 운영자 확인과 복구 안내는 이 파일 및 `docs/reports/infrastructure/gh-414-apply-logs.md`에 기록한다.
 
 ## Explicit exclusions
 
-- 관리자 PC 백신과 신고서 캡처 작업.
-- 실시간 감시(on-access scan) 도입.
-- 루트 볼륨 확장, 8080 차단 등 다른 test-server 변경.
-- 운영 환경(C7) 백신 구성.
-- 판정에서 종료 코드 2를 허용하는 방식(대안 C) — `AGENTS.md` 2.3 검증 실패 suppress 금지에 따라 채택하지 않는다.
-- IAM 권한 변경.
-- 인프라 apply, 배포, 프로덕션 변경은 별도 승인 없이는 실행하지 않는다. apply는 보호된 `Infrastructure Apply` workflow 수동 실행으로만 한다.
-- Secret, 계정 식별자, 토큰, `.env` 값은 기록하지 않는다.
+- 기존 감사 로그 수정·삭제, 실제 Plan·Apply·배포, State·IAM·Terraform 리소스·기존 backend 대상 변경.
+- 기존 수동 트리거, 승인 문구, PR·커밋 검증, Environment·OIDC, 고정된 Plan 적용, 수렴 검증과 오류 종료 코드 완화. 원문 로그·임시 JSON을 아티팩트로 내보내지 않는다.
+- 기존 변수와 비밀값 변경, 승인한 범위 외 Secret 등록, AWS 대상 변경, 병합.
 
 ## Ownership
 
-| Area | Files | Owner | Required review |
-| --- | --- | --- | --- |
-| 작업 계약·범위 | `TASK.md` | 오케스트레이터 | 사용자 |
-| 설계 보고서 | `docs/reports/infrastructure/gh-411-*.md` | 인프라 오케스트레이터 (`/harness-infra-design`) | 사람의 설계 승인 (`APPROVED_FOR_BUILD`) |
-| Terraform·SSM 구성 스크립트 | `infra/modules/app-server/antivirus/configure.sh` | 인프라 실행 에이전트 (`/harness-infra-build`) | 독립 검증 + PR 승인(@Byuntil 또는 @tkv00, PR 작성자 제외) |
-| Terraform 테스트 | `infra/modules/app-server/tests/antivirus.tftest.hcl` | 인프라 실행 에이전트 (`/harness-infra-build`) | 독립 검증 + PR 승인 |
-| 운영 문서 | `docs/security/antivirus-operations.md` | 인프라 실행 에이전트 (`/harness-infra-build`) | PR 승인 |
+| 범위 | 담당 | 검토 |
+| --- | --- | --- |
+| 계약·보고서 | 오케스트레이터 | 사용자 |
+| 두 workflow와 테스트 | CI 실행 담당 | 별도 독립 검증 담당 |
+| 실제 실행 승인과 운영 증거 | 사람 | 기존 보호 절차 |
 
 ## Existing user-owned changes
 
-- 브랜치 생성 시점은 clean이었다. 이번 검토 시작 시 기존 `TASK.md` 변경과 미추적 D-8-R1 설계 초안이 있어 보존하고 해당 문서에 이어서 기록했다.
+#413의 미커밋 계약과 설계서를 원래 작업 디렉터리에 보존했다. 별도 worktree에서 시작한 `git status --short`는 비어 있었다.
 
 ## Validation
 
-```bash
-./harness check
-./harness pr-ready --project-tests
-npm run hooks:validate
-git diff --check
-terraform fmt -check -recursive
-terraform init -backend=false
-terraform validate
-terraform test
-```
+- 합성 입력으로 정상·실패·불일치·부분 실패를 검증한다. 실패가 성공으로 바뀌거나 다음 단계로 진행되면 실패다. 원문·식별자·제어문·임시 산출물 잔존 여부도 확인한다.
+- `python3 scripts/test-infrastructure-apply-logs.py`, `python3 scripts/validate-workflows.py`, `./harness check`, `./harness pr-ready --project-tests`, `npm run hooks:validate`, `git diff --check`를 실행한다.
 
 ## Completion criteria
 
-- 설계 보고서가 `APPROVED_FOR_BUILD`이고 사람의 승인 증거가 있다.
-- G-H 동일 샌드박스·더미 시그니처로 정상 exit 0, 탐지 exit 1, 각각 예상 검사·탐지 수 일치 및 전체 오류 0건을 확인한다.
-- `terraform fmt -check -recursive`, `terraform validate`, `terraform test` 통과.
-- apply 후 `sudo systemctl start qello-clamscan.service` 1회 실행 결과 `qello-av-status`의 `scan_last_result`가 `clean`이고 `scan_last_ok`가 기록된다.
-- apply 후 association 재실행 결과가 Success다.
-- 검사 중 `systemctl status`와 실제 `ControlGroup`의 `memory.peak`·스왑·회수 이벤트, 검사 소요 시간과 오류 합계, 06시 판정 전 완료 여부를 설계 보고서에 기록한다.
-- IAM 권한 변경이 없다.
-- PR 리뷰 요청(@Byuntil, @tkv00). @tkv00 부재 기간(2027-01 초까지)에는 @Byuntil이 아닌 팀원이 PR을 작성하고 @Byuntil이 승인한다.
-- apply는 보호된 `Infrastructure Apply` workflow 수동 실행으로만 한다.
+- [x] [검증 보고서](docs/reports/infrastructure/gh-414-apply-logs.md)에 성공·실패·검증 단계의 민감정보 노출 경로와 통제 방법을 기록했다.
+- [x] 합성 회귀 검사 9건과 독립 검증에서 기존 승인·해시·종료 코드 및 출력 보호를 확인했다.
+- [x] #413의 운영 확인·복구 기준과 병합 전 보호 입력 준비 조건을 명시했다.
+- [x] 보호 환경에 동일한 변수 값으로 Secret을 신규 등록하고 기존 변수와 승인자 설정 유지를 확인했다.
+- [ ] 실행 시 Secret 일치 여부와 실제 GitHub 러너의 출력 보호는 운영 담당자가 확인한다. 이 확인 전까지 #413 S3는 열어 둔다.
