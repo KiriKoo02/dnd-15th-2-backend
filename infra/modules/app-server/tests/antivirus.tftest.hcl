@@ -3,10 +3,24 @@
 
 # aws_iam_policy_document의 mock 기본값은 무작위 문자열이라 aws_iam_role이 JSON 검증에서 거부한다.
 mock_provider "aws" {
+  mock_data "aws_region" {
+    defaults = { region = "ap-northeast-2" }
+  }
+
   mock_data "aws_iam_policy_document" {
     defaults = {
       json = "{}"
     }
+  }
+
+  mock_resource "aws_ssm_document" {
+    override_during = plan
+    defaults        = { latest_version = "3" }
+  }
+
+  mock_resource "aws_instance" {
+    override_during = plan
+    defaults        = { id = "i-00000000000000001" }
   }
 }
 
@@ -108,9 +122,133 @@ run "association_targets_are_pinned_to_the_instance" {
   }
 
   assert {
-    condition     = length(aws_ssm_association.antivirus[0].targets[0].values) == 1
-    error_message = "association targets는 인스턴스 ID 하나만 담아야 한다."
+    condition     = toset(aws_ssm_association.antivirus[0].targets[0].values) == toset([aws_instance.this.id])
+    error_message = "association targets는 이 모듈에서 관리하는 인스턴스 한 대만 담아야 한다."
   }
+
+  assert {
+    condition     = aws_ssm_association.antivirus[0].document_version == "3"
+    error_message = "기본 동작은 최신 문서를 따라야 한다."
+  }
+}
+
+run "hold_existing_version_only_during_recovery" {
+  command = plan
+
+  variables {
+    project_prefix                      = "qello-dev"
+    name                                = "test-server"
+    tags                                = { Project = "qello", Environment = "dev" }
+    antivirus_recovery_document_version = "1"
+  }
+
+  override_resource {
+    target          = aws_ssm_document.antivirus[0]
+    override_during = plan
+    values          = { latest_version = "2" }
+  }
+
+  assert {
+    condition     = aws_ssm_association.antivirus[0].document_version == "1"
+    error_message = "#413 A에서는 현재 연결 버전을 유지해야 한다."
+  }
+}
+
+run "reject_unexpected_latest_version" {
+  command = plan
+
+  variables {
+    project_prefix                      = "qello-dev"
+    name                                = "test-server"
+    tags                                = { Project = "qello", Environment = "dev" }
+    antivirus_recovery_document_version = "1"
+  }
+
+  expect_failures = [aws_ssm_association.antivirus[0]]
+}
+
+run "reject_other_pins" {
+  command = plan
+
+  variables {
+    project_prefix                      = "qello-dev"
+    name                                = "test-server"
+    tags                                = { Project = "qello", Environment = "dev" }
+    antivirus_recovery_document_version = "2"
+  }
+
+  expect_failures = [var.antivirus_recovery_document_version]
+}
+
+run "reject_pin_without_antivirus" {
+  command = plan
+
+  variables {
+    project_prefix                      = "qello-dev"
+    name                                = "test-server"
+    tags                                = { Project = "qello", Environment = "dev" }
+    enable_antivirus                    = false
+    antivirus_recovery_document_version = "1"
+  }
+
+  expect_failures = [var.antivirus_recovery_document_version]
+}
+
+run "reject_pin_for_other_server" {
+  command = plan
+
+  variables {
+    project_prefix                      = "qello-dev"
+    name                                = "other"
+    tags                                = { Project = "qello", Environment = "dev" }
+    antivirus_recovery_document_version = "1"
+  }
+
+  expect_failures = [var.antivirus_recovery_document_version]
+}
+
+run "reject_pin_for_other_environment" {
+  command = plan
+
+  variables {
+    project_prefix                      = "qello-dev"
+    name                                = "test-server"
+    tags                                = { Project = "qello", Environment = "other" }
+    antivirus_recovery_document_version = "1"
+  }
+
+  expect_failures = [var.antivirus_recovery_document_version]
+}
+
+run "reject_pin_for_other_project" {
+  command = plan
+
+  variables {
+    project_prefix                      = "other"
+    name                                = "test-server"
+    tags                                = { Project = "qello", Environment = "dev" }
+    antivirus_recovery_document_version = "1"
+  }
+
+  expect_failures = [var.antivirus_recovery_document_version]
+}
+
+run "reject_pin_for_other_region" {
+  command = plan
+
+  variables {
+    project_prefix                      = "qello-dev"
+    name                                = "test-server"
+    tags                                = { Project = "qello", Environment = "dev" }
+    antivirus_recovery_document_version = "1"
+  }
+
+  override_data {
+    target = data.aws_region.current
+    values = { region = "us-east-1" }
+  }
+
+  expect_failures = [var.antivirus_recovery_document_version]
 }
 
 run "document_is_a_command_document" {

@@ -35,8 +35,8 @@ resource "aws_ssm_document" "antivirus" {
 }
 
 # SECURITY-EXCEPTION
-# 이유: State Manager는 targets로 고른 인스턴스를 IAM 요청 리소스로 평가하지 않는다. 그래서 apply 역할에
-#       인스턴스 태그 조건을 걸어도 association 대상은 제한되지 않는다(D-8 §5.2 SEC-R-01).
+# 이유: 명시한 EC2도 UpdateAssociation 인가 대상이다. EC2를 한 대로 제한해도 공유 정책의
+#       문서 접두사와 association/* 범위는 남는다(D-8-R2 §5).
 # 범위: 이 association의 대상과, bootstrap 정책이 association/*에 주는 Update·Delete·Describe 권한
 # 보완 통제: targets를 이 모듈 안에서 인스턴스 ID 하나로 고정하고 변수로 노출하지 않는다.
 #            작성자가 아닌 사람의 PR 승인, 보호 workflow와 plan 해시 대조, Environment 승인
@@ -48,8 +48,17 @@ resource "aws_ssm_association" "antivirus" {
 
   name             = aws_ssm_document.antivirus[0].name
   association_name = "${var.project_prefix}-${var.name}-antivirus"
-  # 콘솔에서 문서를 고쳐도 Terraform이 만든 버전만 실행한다(SEC-X-02).
-  document_version = aws_ssm_document.antivirus[0].latest_version
+  # #413 A의 부분 적용 복구 중에는 최신 문서와 연결 버전이 다르다.
+  # 2026-12-31 재검토. B에서 임시 분기·사전조건·검증용 출력을 함께 제거한다.
+  document_version = coalesce(var.antivirus_recovery_document_version, aws_ssm_document.antivirus[0].latest_version)
+
+  # 예상과 다른 문서 이력에 복구용 고정을 적용하지 않는다.
+  lifecycle {
+    precondition {
+      condition     = var.antivirus_recovery_document_version == null || aws_ssm_document.antivirus[0].latest_version == "2"
+      error_message = "복구용 버전 1은 최신 백신 문서가 2일 때만 유지할 수 있다."
+    }
+  }
 
   targets {
     key    = "InstanceIds"
@@ -69,4 +78,9 @@ resource "aws_ssm_association" "antivirus" {
 
   # association에는 태그를 붙이지 않는다. 생성 시 태깅은 ssm:AddTagsToResource를 추가로 평가해
   # 태그 조건 우회 경로를 열기 때문이다(D-8 §5.2 대안 B).
+}
+
+output "antivirus_association_document_version" {
+  description = "#413 A에서 호출부의 고정 누락을 검사하는 모듈 내부 출력. 백신 비활성 시 null이며 B에서 제거한다."
+  value       = one(aws_ssm_association.antivirus[*].document_version)
 }
