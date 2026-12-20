@@ -1309,10 +1309,9 @@ resource "aws_iam_role_policy_attachment" "infra_apply_test_server_compute" {
 
 # --- test-server 백신 SSM 문서·association 권한(D-8, #393) ----------------------
 # 위 세 policy와 같은 이유로 인라인이 아니라 customer-managed policy로 둔다(#243).
-# State Manager는 association targets로 고른 인스턴스를 IAM 요청 리소스로 평가하지 않아
-# 대상 인스턴스에는 조건을 걸 수 없다(D-8 §5.2 SEC-R-01). 실질 통제는 문서 이름 접두사와
-# Command 유형 조건, targets를 모듈이 인스턴스 ID 하나로 고정하는 것, PR 승인과 보호
-# workflow다. 남는 위험은 SEC-X-01로 소유자 tkv00, 만료 2027-05-15에 기록되어 있다.
+# UpdateAssociation은 명시적으로 지정한 EC2도 인가한다(D-8-R2 §5, #413).
+# 수동 담당 역할과 공유하는 이 정책은 유지하고 test-server 스택이 Apply 역할의 단일 EC2
+# 갱신 권한을 관리한다. 문서 접두사와 association 범위의 잔여 위험은 SEC-X-01로 추적한다.
 locals {
   test_server_antivirus_document_arn    = "arn:aws:ssm:*:*:document/${var.project_prefix}-*"
   test_server_antivirus_association_arn = "arn:aws:ssm:*:*:association/*"
@@ -1369,7 +1368,7 @@ data "aws_iam_policy_document" "test_server_antivirus" {
     resources = [local.test_server_antivirus_document_arn]
   }
 
-  # instance 리소스는 요청 형식을 맞추기 위한 것이며 인스턴스 태그 조건은 효과가 없어 걸지 않는다.
+  # 생성 권한의 EC2 범위는 기존대로 유지한다. 갱신 요청의 인가 결과로 태그 조건의 효과를 단정하지 않는다.
   statement {
     sid     = "CreateAntivirusAssociation"
     effect  = "Allow"
