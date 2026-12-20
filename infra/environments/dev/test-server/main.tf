@@ -283,10 +283,6 @@ module "app_server" {
   project_prefix = var.project_prefix
   name           = var.name
 
-  # #413 A에서 IAM 전파 전에 연결이 먼저 갱신되지 않도록 한다.
-  # 2026-12-31 재검토. A 수렴과 실효 권한을 확인한 뒤 별도 B에서 제거한다.
-  antivirus_recovery_document_version = "1"
-
   vpc_id    = module.network.vpc_id
   subnet_id = module.network.public_subnet_id
 

@@ -210,19 +210,3 @@ variable "enable_antivirus" {
   type        = bool
   default     = true
 }
-
-variable "antivirus_recovery_document_version" {
-  description = "미지정 시 최신 문서 버전을 따른다. #413 A에서만 기존 연결을 1에 유지하며 B에서 입력을 제거한다."
-  type        = string
-  default     = null
-
-  validation {
-    # #413 A의 예외를 다른 서버에서 재사용하지 못하도록 승인된 대상과 직접 대조한다.
-    condition = var.antivirus_recovery_document_version == null || (
-      var.enable_antivirus && var.antivirus_recovery_document_version == "1" &&
-      var.project_prefix == "qello-dev" && var.name == "test-server" && data.aws_region.current.region == "ap-northeast-2" &&
-      lookup(var.tags, "Project", "") == "qello" && lookup(var.tags, "Environment", "") == "dev"
-    )
-    error_message = "복구용 버전은 생략하거나 백신이 활성화된 서울 리전 dev test-server에서 1만 지정할 수 있다."
-  }
-}

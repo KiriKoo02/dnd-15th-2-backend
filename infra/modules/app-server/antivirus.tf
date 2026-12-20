@@ -48,17 +48,8 @@ resource "aws_ssm_association" "antivirus" {
 
   name             = aws_ssm_document.antivirus[0].name
   association_name = "${var.project_prefix}-${var.name}-antivirus"
-  # #413 A의 부분 적용 복구 중에는 최신 문서와 연결 버전이 다르다.
-  # 2026-12-31 재검토. B에서 임시 분기·사전조건·검증용 출력을 함께 제거한다.
-  document_version = coalesce(var.antivirus_recovery_document_version, aws_ssm_document.antivirus[0].latest_version)
-
-  # 예상과 다른 문서 이력에 복구용 고정을 적용하지 않는다.
-  lifecycle {
-    precondition {
-      condition     = var.antivirus_recovery_document_version == null || aws_ssm_document.antivirus[0].latest_version == "2"
-      error_message = "복구용 버전 1은 최신 백신 문서가 2일 때만 유지할 수 있다."
-    }
-  }
+  # 콘솔에서 문서를 고쳐도 Terraform이 만든 버전만 실행한다(SEC-X-02).
+  document_version = aws_ssm_document.antivirus[0].latest_version
 
   targets {
     key    = "InstanceIds"
@@ -78,9 +69,4 @@ resource "aws_ssm_association" "antivirus" {
 
   # association에는 태그를 붙이지 않는다. 생성 시 태깅은 ssm:AddTagsToResource를 추가로 평가해
   # 태그 조건 우회 경로를 열기 때문이다(D-8 §5.2 대안 B).
-}
-
-output "antivirus_association_document_version" {
-  description = "#413 A에서 호출부의 고정 누락을 검사하는 모듈 내부 출력. 백신 비활성 시 null이며 B에서 제거한다."
-  value       = one(aws_ssm_association.antivirus[*].document_version)
 }

@@ -1,4 +1,4 @@
-# #413 A. 모든 식별자와 입력값은 모의 데이터다. 정책은 리소스가 실제 생성한 JSON을 검사한다.
+# #413. 모든 식별자와 입력값은 모의 데이터다. 정책은 리소스가 실제 생성한 JSON을 검사한다.
 mock_provider "aws" {
   mock_data "aws_region" {
     defaults = { region = "ap-northeast-2" }
@@ -68,11 +68,6 @@ run "limit_update_to_apply_role_and_one_instance" {
     }
     error_message = "현재 계정의 서울 리전 EC2 한 대에 대한 연결 갱신만 허용해야 한다."
   }
-
-  assert {
-    condition     = module.app_server.antivirus_association_document_version == "1"
-    error_message = "#413 A에서 실제 호출부가 연결을 1에 유지해야 한다."
-  }
 }
 
 run "derive_target_from_current_account_and_instance" {
@@ -95,7 +90,7 @@ run "derive_target_from_current_account_and_instance" {
   }
 }
 
-# 모듈의 임시 버전 검증과 독립적으로 정책 자체의 사전조건을 확인한다.
+# 모듈 동작과 독립적으로 정책 자체의 사전조건을 확인한다.
 run "reject_other_role_prefix" {
   command = plan
 
