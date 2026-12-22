@@ -45,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Source scenario: TEST-PLAN-GH-399-PUSH-DEPLOY-TEST-FLAKE-INT-001
  * Source scenario: TEST-PLAN-GH-399-PUSH-DEPLOY-TEST-FLAKE-INT-002
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-INT-001 through INT-008, INT-011 (added 2026-12-04T04:05:29+0900)
+ * Source scenario: TEST-PLAN-GH-424-CLOSE-PLAINTEXT-8080-INT-001 through INT-006 (added 2026-12-23T01:04:31+09:00)
  * </pre>
  */
 class PushSecretDeploymentIntegrationTest {
@@ -589,6 +590,61 @@ class PushSecretDeploymentIntegrationTest {
 			    (("{$QELLO_TLS_DOMAIN}",), "reverse_proxy app:8080"),
 			]
 
+			# Compose의 !override 태그(병합 대신 대체)를 잃지 않고 읽는다. 태그가 붙은 목록은 ComposeOverride로
+			# 남아 단정이 대체 의도를 직접 확인한다(D-7 SEC-D7-02). 다른 노드에 붙은 태그는 거부한다.
+			class ComposeOverride(list):
+			    pass
+			class ComposeLoader(yaml.SafeLoader):
+			    pass
+			def construct_override(loader, node):
+			    if not isinstance(node, yaml.SequenceNode):
+			        raise yaml.constructor.ConstructorError(None, None, "unexpected !override node", node.start_mark)
+			    return ComposeOverride(loader.construct_sequence(node, deep=True))
+			ComposeLoader.add_constructor("!override", construct_override)
+			def compose_yaml(text):
+			    return yaml.load(text, Loader=ComposeLoader)
+
+			# 2단계(#424) app 게시 기대값: 호스트 루프백 8080 하나.
+			LOOPBACK = [(8080, "8080", "tcp", "127.0.0.1")]
+			def app_publish(config):
+			    return [(port.get("target"), str(port.get("published")), port.get("protocol"), port.get("host_ip"))
+			            for port in config["services"]["app"].get("ports", [])]
+
+			def write_stage1_tls(host, domain=fixture_domain):
+			    # 1단계 runtime(origin/main 29872678, user_data.sh.tftpl tls_files)이 호스트에 남긴 형식 그대로다.
+			    # compose.tls.yaml에 app ports override가 없어 base의 전체 주소 8080 게시가 남는다.
+			    # Caddyfile과 이미지·edge 상수는 그 뒤 바뀌지 않았다.
+			    quote = json.dumps
+			    compose_tls = "\\n".join((
+			        "services:", "  app:", "    networks:", "      - default", "      - edge",
+			        "  caddy:",
+			        "    image: " + quote("public.ecr.aws/docker/library/caddy:2.11.9@sha256:"
+			                              "4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b"),
+			        "    restart: unless-stopped", "    env_file:", "      - " + quote(str(host.root / "tls.env")),
+			        "    ports:", '      - "443:443/tcp"', "    volumes:",
+			        "      - " + quote(str(host.root / "Caddyfile") + ":/etc/caddy/Caddyfile:ro"),
+			        "      - " + quote(str(host.root / "data/caddy") + ":/data"),
+			        "    networks:", "      edge:", "        ipv4_address: 10.255.250.2",
+			        "    logging:", "      driver: json-file", "      options:",
+			        '        max-size: "10m"', '        max-file: "3"', "",
+			        "networks:", "  edge:", "    driver: bridge", "    ipam:", "      config:",
+			        "        - subnet: 10.255.250.0/29", "          ip_range: 10.255.250.4/30",
+			    )) + "\\n"
+			    files = {"tls.env": "QELLO_TLS_DOMAIN=" + domain + "\\n", "Caddyfile": namespace["CADDYFILE"],
+			             "compose.tls.yaml": compose_tls}
+			    for name, data in files.items():
+			        (host.root / name).unlink(missing_ok=True)
+			        (host.root / name).write_text(data)
+			        (host.root / name).chmod(0o600)
+			    # 가짜 docker가 Caddy를 1단계 파일로 만든 컨테이너로 보게 한다.
+			    containers = json.loads((host.root / "containers.json").read_text())
+			    containers["caddy"]["fingerprint"] = hashlib.sha256(
+			        (files["tls.env"] + compose_tls).encode()).hexdigest()
+			    (host.root / "containers.json").write_text(json.dumps(containers))
+			    assert "!override" not in compose_tls and "127.0.0.1" not in compose_tls
+			    assert app_publish(host.effective(tls=True)) == [(8080, "8080", "tcp", None)], "not a stage-1 host"
+			    return {name: data.encode() for name, data in files.items()}
+
 			def tls_view(config, root):
 			    # 위치별 절대 경로만 다른 두 호스트의 TLS 구성을 비교하려고 sandbox 경로를 지운다.
 			    view = {"caddy": config["services"]["caddy"], "app_networks": config["services"]["app"]["networks"],
@@ -605,8 +661,10 @@ class PushSecretDeploymentIntegrationTest {
 			    caddyfile = files["Caddyfile"].decode()
 			    assert caddyfile_blocks(caddyfile) == expected_caddyfile, caddyfile
 			    assert domain not in caddyfile and domain.encode() not in files["compose.tls.yaml"]
-			    overlay = yaml.safe_load(files["compose.tls.yaml"])
+			    overlay = compose_yaml(files["compose.tls.yaml"])
 			    env_file = overlay["services"]["caddy"]["env_file"]
+			    app_override = overlay["services"]["app"]["ports"]
+			    assert type(app_override) is ComposeOverride and app_override == ["127.0.0.1:8080:8080/tcp"], app_override
 			    assert env_file == [str(host.root / "tls.env")] and os.path.isabs(env_file[0])
 			    config = host.effective(tls=True)
 			    caddy, app = config["services"]["caddy"], config["services"]["app"]
@@ -616,8 +674,8 @@ class PushSecretDeploymentIntegrationTest {
 			                        caddy["image"]), caddy["image"]
 			    published = {(name, port.get("target"), str(port.get("published")), port.get("protocol"), port.get("host_ip"))
 			                 for name, service in config["services"].items() for port in service.get("ports", [])}
-			    # 1단계: caddy는 443/tcp 하나만, app은 기존 0.0.0.0:8080 게시를 유지한다. 80은 어디에도 없다.
-			    assert published == {("caddy", 443, "443", "tcp", None), ("app", 8080, "8080", "tcp", None)}, published
+			    # 2단계(#424): caddy는 443/tcp 하나만, app은 호스트 루프백 8080 하나만 게시한다. 80은 어디에도 없다.
+			    assert published == {("caddy", 443, "443", "tcp", None), ("app", 8080, "8080", "tcp", "127.0.0.1")}, published
 			    assert len(caddy["ports"]) == 1 and len(app["ports"]) == 1
 			    assert caddy["environment"] == {"QELLO_TLS_DOMAIN": domain}
 			    assert [(volume["type"], volume["source"], volume["target"], bool(volume.get("read_only")))
@@ -1407,7 +1465,7 @@ class PushSecretDeploymentIntegrationTest {
 				assert len(host.probes()) == 36
 				app_ports = host.effective(tls=True)["services"]["app"]["ports"]
 				assert [(port["target"], str(port["published"]), port.get("host_ip")) for port in app_ports] == [
-				    (8080, "8080", None)]
+				    (8080, "8080", "127.0.0.1")]
 				# 같은 실패 조건의 다음 일반 배포는 pending 거부(recovery) 없이 app을 다시 커밋한다.
 				host.secrets("next")
 				host.plan_probes(default="fail")
@@ -1415,6 +1473,7 @@ class PushSecretDeploymentIntegrationTest {
 				failure(result, "tls")
 				assert "runtime recovery FAILED" not in result.stderr
 				assert host.effective()["services"]["app"]["image"] == image_c
+				assert app_publish(host.effective(tls=True)) == LOOPBACK
 				assert host.backup() == committed
 				assert not (host.root / ".runtime/pending.json").exists()
 				# 조건이 회복되면 일반 배포가 끝까지 성공한다.
@@ -1496,6 +1555,7 @@ class PushSecretDeploymentIntegrationTest {
 				config = assert_tls_deployment(host, fixture_domain, before_db)
 				assert config["services"]["caddy"] == caddy_before
 				assert config["services"]["app"]["image"] == image_a
+				assert app_publish(config) == LOOPBACK
 				assert host.docker_tail("up")[-2:] == [["up", "-d", "--no-deps", "--force-recreate", "app"],
 				                                       ["up", "-d", "--no-deps", "caddy"]]
 				assert host.probes()[-1][5] == fixture_domain + ":443:127.0.0.1"
@@ -1598,6 +1658,7 @@ class PushSecretDeploymentIntegrationTest {
 				boot_config = assert_tls_deployment(boot, fixture_domain, boot.effective()["services"]["db"])
 				workflow_config = assert_tls_deployment(existing, fixture_domain, existing.effective()["services"]["db"])
 				assert tls_view(boot_config, boot.root) == tls_view(workflow_config, existing.root)
+				assert app_publish(boot_config) == app_publish(workflow_config) == LOOPBACK
 				assert "/fixture/tls-domain" in [event[event.index("--name") + 1] for event in boot.events()
 				                                  if "get-parameter" in event]
 				assert boot.docker_tail("pull") == [["pull", "app", "caddy"], ["pull", "db"]]
@@ -1637,6 +1698,92 @@ class PushSecretDeploymentIntegrationTest {
 				assert not (host.root / "data/caddy").exists()
 				assert host.pair() == pair_a
 				assert host.effective()["services"]["app"]["image"] == image_a
+				# TLS override가 없는 호스트는 base compose 게시가 남는다. 2단계에서 바꾸지 않는다(H-9, SG에 8080 규칙 없음).
+				assert app_publish(host.effective()) == [(8080, "8080", "tcp", None)]
+				assert not (host.root / ".runtime/pending.json").exists()
+				host.safe_files()
+				""");
+	}
+
+	@Test
+	@DisplayName("GH424-INT001: 정상 배포는 app을 127.0.0.1:8080 하나로만 게시하고 health는 localhost:8080으로 확인하며 재배포에도 같다")
+	void loopbackPublishOnNormalDeployment() throws Exception {
+		run("""
+				host = Sandbox("loopback-normal")
+				before = host.effective()
+				# base compose 단독은 여전히 전체 주소 게시다. 루프백은 TLS override의 대체로만 생긴다.
+				assert app_publish(before) == [(8080, "8080", "tcp", None)]
+				success(host.deploy())
+				config = assert_tls_deployment(host, fixture_domain, before["services"]["db"])
+				published = sorted((name, port.get("target"), str(port.get("published")), port.get("protocol"),
+				                    port.get("host_ip"))
+				                   for name, service in config["services"].items() for port in service.get("ports", []))
+				assert published == [("app", 8080, "8080", "tcp", "127.0.0.1"), ("caddy", 443, "443", "tcp", None)]
+				assert app_publish(config) == LOOPBACK
+				assert not any(entry[2] in ("80", "2019") or entry[3] == "udp" for entry in published), published
+				health = [event for event in host.events() if event[0] == "curl" and "--resolve" not in event]
+				assert health and all(event[-1] == "http://localhost:8080/actuator/health" for event in health)
+				assert not (host.root / ".runtime/pending.json").exists()
+				files = host.tls_files()
+				host.plan_probes()
+				success(host.deploy())
+				assert host.tls_files()["compose.tls.yaml"] == files["compose.tls.yaml"]
+				assert app_publish(host.effective(tls=True)) == LOOPBACK
+				host.safe_files()
+				""");
+	}
+
+	@Test
+	@DisplayName("GH424-INT002: 1단계 형식 compose.tls.yaml이 남은 호스트의 일반 배포는 2단계 형식으로 바꾸고 app을 재생성해 루프백 하나로 게시한다")
+	void stageOneHostUpgradesToLoopback() throws Exception {
+		run("""
+				host = Sandbox("stage1-upgrade")
+				before = host.effective()
+				success(host.deploy(image_a))
+				stage1 = write_stage1_tls(host)
+				ups = len(host.docker_tail("up"))
+				host.secrets("B")
+				host.plan_probes()
+				success(host.deploy(image_b))
+				config = assert_tls_deployment(host, fixture_domain, before["services"]["db"])
+				assert config["services"]["app"]["image"] == image_b
+				assert app_publish(config) == LOOPBACK
+				files = host.tls_files()
+				assert files["compose.tls.yaml"] != stage1["compose.tls.yaml"]
+				assert files["tls.env"] == stage1["tls.env"] and files["Caddyfile"] == stage1["Caddyfile"]
+				assert host.docker_tail("up")[ups:] == [["up", "-d", "--no-deps", "--force-recreate", "app"],
+				                                        ["up", "-d", "--no-deps", "caddy"]]
+				assert not (host.root / ".runtime/pending.json").exists()
+				host.safe_files()
+				""");
+	}
+
+	@Test
+	@DisplayName("GH424-INT003: 1단계 형식 TLS 파일이 남은 호스트의 rollback은 SSM 없이 app을 되돌리고 루프백 하나로 게시한다")
+	void stageOneHostRollbackPublishesLoopback() throws Exception {
+		run("""
+				host = Sandbox("stage1-rollback")
+				before = host.effective()
+				success(host.deploy(image_a))
+				pair_a = host.pair()
+				host.secrets("B")
+				success(host.deploy(image_b))
+				assert host.backup() == pair_a
+				stage1 = write_stage1_tls(host)
+				reads = len([event for event in host.events() if "get-parameter" in event])
+				host.control["aws_failure"] = True
+				host.plan_probes()
+				result = host.deploy(image_a, rollback=True)
+				success(result)
+				assert "runtime tls SKIPPED" not in result.stdout
+				assert len([event for event in host.events() if "get-parameter" in event]) == reads
+				assert host.pair() == pair_a
+				config = assert_tls_deployment(host, fixture_domain, before["services"]["db"])
+				assert config["services"]["app"]["image"] == image_a
+				assert app_publish(config) == LOOPBACK
+				files = host.tls_files()
+				assert files["compose.tls.yaml"] != stage1["compose.tls.yaml"]
+				assert files["tls.env"] == stage1["tls.env"] and files["Caddyfile"] == stage1["Caddyfile"]
 				assert not (host.root / ".runtime/pending.json").exists()
 				host.safe_files()
 				""");

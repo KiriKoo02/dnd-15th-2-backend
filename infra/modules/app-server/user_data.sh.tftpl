@@ -384,6 +384,10 @@ def tls_files(domain, env_path):
         "compose.tls.yaml": "\n".join((
             "services:",
             "  app:",
+            # Compose는 ports 목록을 합치므로 !override(v2.24.4 이상)가 없으면 base의 전체 주소 게시가
+            # 남는다. 호스트 루프백 하나로 대체해 배포 health check만 app에 직접 닿게 한다(D-7 SEC-D7-02).
+            "    ports: !override",
+            '      - "127.0.0.1:8080:8080/tcp"',
             "    networks:",
             "      - default",
             "      - edge",
@@ -434,9 +438,12 @@ def verify_tls(config, domain):
     edge = config["networks"]["edge"]
     ports = [(port.get("target"), str(port.get("published")), port.get("protocol"), port.get("host_ip"))
              for port in caddy.get("ports", [])]
+    app_ports = [(port.get("target"), str(port.get("published")), port.get("protocol"), port.get("host_ip"))
+                 for port in app.get("ports", [])]
     volumes = [(volume.get("type"), volume.get("source"), volume.get("target"), bool(volume.get("read_only")))
                for volume in caddy.get("volumes", [])]
-    if (caddy.get("image") != CADDY_IMAGE
+    if (app_ports != [(8080, "8080", "tcp", "127.0.0.1")]
+            or caddy.get("image") != CADDY_IMAGE
             or ports != [(443, "443", "tcp", None)]
             or volumes != [("bind", str(ROOT / "Caddyfile"), "/etc/caddy/Caddyfile", True),
                            ("bind", str(CADDY_DATA), "/data", False)]

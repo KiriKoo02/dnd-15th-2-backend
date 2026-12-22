@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-UNIT-001 (added 2026-12-04T03:59:02+09:00)
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-UNIT-002 (added 2026-12-04T03:59:02+09:00)
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-UNIT-003 (added 2026-12-04T03:59:02+09:00)
+ * Source scenario: TEST-PLAN-GH-424-CLOSE-PLAINTEXT-8080-UNIT-002 (added 2026-12-23T01:04:31+09:00)
  * </pre>
  */
 class PushSecretEncodingTest {
@@ -625,6 +626,76 @@ class PushSecretEncodingTest {
 			assertFalse(internalProxies.matcher(address).matches(), () -> "trusted unexpected address " + address);
 			assertFalse(internalProxies.matcher(address).find(), () -> "unanchored match for " + address);
 		}
+	}
+
+	// D-7 2단계: app은 호스트 루프백 8080 하나로만 게시해야 한다(SEC-D7-02). verify_tls에 넘기는
+	// 설정은 effective()가 읽는 Compose config JSON과 같은 모양이다(target 정수, published 문자열).
+	private static final String APP_PUBLISH = """
+			import copy
+			marker = "%s"
+			domain = "dev-api." + marker + ".example.test"
+			verify_tls = runtime["verify_tls"]
+			root, data = runtime["ROOT"], runtime["CADDY_DATA"]
+			def publish(host_ip, published, target=8080):
+			    port = {"mode": "ingress", "target": target, "published": published, "protocol": "tcp"}
+			    if host_ip is not None:
+			        port["host_ip"] = host_ip
+			    return port
+			loopback = publish("127.0.0.1", "8080")
+			base = {
+			    "services": {
+			        "app": {"image": "fixture.invalid/app:new", "networks": {"default": None, "edge": None},
+			                "ports": [loopback]},
+			        "caddy": {
+			            "image": runtime["CADDY_IMAGE"], "environment": {"QELLO_TLS_DOMAIN": domain},
+			            "ports": [publish(None, "443", 443)],
+			            "volumes": [
+			                {"type": "bind", "source": str(root / "Caddyfile"), "target": "/etc/caddy/Caddyfile",
+			                 "read_only": True},
+			                {"type": "bind", "source": str(data), "target": "/data"},
+			            ],
+			            "networks": {"edge": {"ipv4_address": runtime["EDGE_CADDY"]}},
+			        },
+			    },
+			    "networks": {"edge": {"driver": "bridge", "ipam": {"config": [
+			        {"subnet": runtime["EDGE_SUBNET"], "ip_range": runtime["EDGE_POOL"]}]}}},
+			}
+			""";
+
+	@Test
+	@DisplayName("GH424-UNIT002: verify_tls는 app 게시가 127.0.0.1:8080->8080/tcp 하나일 때만 통과하고 나머지는 원문 없이 거부한다")
+	void verifyTlsRequiresLoopbackAppPublish() throws Exception {
+		String output = run((APP_PUBLISH + """
+				cases = [
+				    ("a-loopback-only", [loopback], True),
+				    ("b-loopback-plus-all", [loopback, publish("0.0.0.0", "8080")], False),
+				    ("c-no-host-ip", [publish(None, "8080")], False),
+				    ("d-all-addresses", [publish("0.0.0.0", "8080")], False),
+				    ("e-no-publish", None, False),
+				    ("f-loopback-other-port", [publish("127.0.0.1", "18080")], False),
+				]
+				for label, ports, accepted in cases:
+				    config = copy.deepcopy(base)
+				    if ports is None:
+				        del config["services"]["app"]["ports"]
+				    else:
+				        config["services"]["app"]["ports"] = ports
+				    output = io.StringIO()
+				    with redirect_stdout(output), redirect_stderr(output):
+				        try:
+				            verify_tls(config, domain)
+				        except ValueError as error:
+				            assert not accepted, "rejected valid case " + label
+				            assert error.args == (), "error carries arguments for " + label
+				            assert marker not in str(error) and marker not in repr(error)
+				        else:
+				            assert accepted, "accepted invalid case " + label
+				    assert output.getvalue() == "", "verify_tls wrote output for " + label
+				    print("CASE " + label + " " + ("accepted" if accepted else "rejected"))
+				""").formatted(DOMAIN_MARKER));
+
+		assertEquals(6, output.lines().filter(line -> line.startsWith("CASE ")).count(), output);
+		assertFalse(output.contains(DOMAIN_MARKER), "domain marker leaked to process output");
 	}
 
 	private static Binder binderFor(String resource) throws java.io.IOException {
