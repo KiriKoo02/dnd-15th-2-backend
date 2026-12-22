@@ -2,6 +2,7 @@
  * Created at: 2026-10-09T20:42:16+09:00
  * Source scenario: TEST-PLAN-GH-342-OPERATOR-SESSION-LIFETIME-UNIT-005 through UNIT-006
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-UNIT-004 (added 2026-12-04T03:59:02+09:00)
+ * Source scenario: TEST-PLAN-GH-424-CLOSE-PLAINTEXT-8080-UNIT-001 (updated 2026-12-23T01:30:00+09:00)
  */
 package com.dnd.qello.config;
 
@@ -47,14 +48,14 @@ class OperatorSessionDefaultsTest {
 		assertThat(binder.bind("server.forward-headers-strategy", String.class).isBound()).isFalse();
 	}
 
-	// D-7 1단계는 8080 평문 경로를 남기므로 dev 쿠키 secure는 false로 두고(H-8, 2단계에서 결정),
+	// D-7 2단계는 8080 평문 경로를 닫으므로 dev 쿠키 secure를 켜고(H-8, 2026-12-23 결정),
 	// Caddy가 TLS를 종단하므로 프록시 헤더는 Caddy 고정 주소에서 온 연결만 읽는다.
 	@Test
-	@DisplayName("D7 UNIT004: Caddy 뒤 dev 프로필은 1단계 동안 Secure 쿠키를 끄고 신뢰 프록시를 한정해 프록시 헤더를 읽는다")
+	@DisplayName("GH424-UNIT001 (D7 UNIT004): Caddy 뒤 dev 프로필은 Secure 쿠키를 켜고 신뢰 프록시를 한정해 프록시 헤더를 읽는다")
 	void devProfileBehindCaddy() throws IOException {
 		Binder binder = binderFor("application-dev.yml");
 
-		assertThat(binder.bind("server.servlet.session.cookie.secure", Boolean.class).get()).isFalse();
+		assertThat(binder.bind("server.servlet.session.cookie.secure", Boolean.class).get()).isTrue();
 		assertThat(binder.bind("server.forward-headers-strategy", String.class).get()).isEqualTo("native");
 		assertThat(binder.bind("server.tomcat.remoteip.internal-proxies", String.class).get())
 				.isNotBlank().startsWith("^").endsWith("$");

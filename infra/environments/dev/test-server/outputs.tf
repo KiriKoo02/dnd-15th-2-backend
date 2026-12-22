@@ -1,5 +1,5 @@
 output "public_ip" {
-  description = "테스트 서버 Elastic IP 주소. 프론트엔드가 이 주소로 API를 호출한다."
+  description = "테스트 서버 Elastic IP 주소. DNS A 레코드와 운영 확인에 쓴다. 클라이언트는 도메인의 HTTPS로 API를 호출한다."
   value       = module.app_server.public_ip
 }
 

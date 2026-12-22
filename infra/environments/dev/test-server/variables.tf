@@ -45,15 +45,9 @@ variable "instance_type" {
 }
 
 variable "app_port" {
-  description = "백엔드 컨테이너 포트이자 인바운드 허용 포트."
+  description = "부팅 compose가 app 컨테이너의 8080에 연결하는 호스트 포트. 인바운드로 열지 않는다. TLS를 적용한 호스트의 배포 runtime은 app을 127.0.0.1:8080에만 게시하므로 이 값이 반영되지 않는다. TLS를 적용한 적 없는 호스트의 rollback은 이 값의 전체 주소 게시를 유지한다."
   type        = number
   default     = 8080
-}
-
-variable "allowed_ingress_cidr" {
-  description = "app_port 인바운드를 허용할 CIDR."
-  type        = string
-  default     = "0.0.0.0/0"
 }
 
 variable "root_volume_size" {
