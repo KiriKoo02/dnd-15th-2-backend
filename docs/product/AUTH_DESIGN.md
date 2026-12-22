@@ -425,8 +425,8 @@ ADR-0005가 204 No Content를 쓰지 않기로 했으므로 성공 응답도 200
   있다. 필터 시각은 `Clock` 빈이고 세션 생성 시각은 Spring Session이 기록한 시스템 시각이다.
   테스트에서 `Clock`을 미래로 고정하면 세션이 바로 만료된다.
 - **세션 쿠키**(#342): `server.servlet.session.cookie.secure=true`가 기본이다. 지정하지 않으면
-  `request.isSecure()`를 따라 TLS를 끝내는 프록시 뒤에서 `Secure`가 빠진다. HTTP로 직접 노출하는
-  `local`·`dev` 프로필만 `false`다. `HttpOnly`와 `SameSite=Lax`는 Spring Session 기본값이다.
+  `request.isSecure()`를 따라 TLS를 끝내는 프록시 뒤에서 `Secure`가 빠진다. HTTP로 직접 접속하는
+  `local` 프로필만 `false`다. `dev` 프로필은 Caddy가 TLS를 종단하므로 `true`다(#424). `HttpOnly`와 `SameSite=Lax`는 Spring Session 기본값이다.
 - **CSRF**: 쿠키 기반이므로 상태 변경 요청에 CSRF 토큰을 요구한다.
 - **도메인 배치**: 백오피스를 `admin.qello.app`, API를 `api.qello.app`처럼 같은
   등록 도메인 하위에 두면 `SameSite=Lax`로 XHR이 동작한다. 다른 등록 도메인에
@@ -646,7 +646,7 @@ Keychain도 보존을 보장할 수 없다.
   한도가 그대로 동작하고, `request.isSecure()`는 `X-Forwarded-Proto`를 따른다. 세션 쿠키 `Secure`는
   이와 무관하게 설정값으로 켜 둔다. `dev` 프로필은 `internal-proxies`를 Caddy의 고정 주소 하나
   (`^10\.255\.250\.2$`)로만 좁혔다. Caddy는 수신한 `X-Forwarded-For`를 버리고 실제 연결 주소로 다시
-  쓰며, 8080으로 직접 들어오는 연결은 출발지가 Caddy가 아니라 헤더가 무시된다.
+  쓰며, 출발지가 Caddy가 아닌 연결의 헤더는 무시된다. app의 8080은 호스트 루프백에만 게시한다(#424).
 - 모바일 통신사 NAT처럼 여러 사용자가 IP 하나를 공유하면 정상 사용자도 함께 막힐 수 있다.
   기본값은 이 경우를 감안해 넉넉하게 잡았고, 운영 지표를 보고 조정한다.
 
