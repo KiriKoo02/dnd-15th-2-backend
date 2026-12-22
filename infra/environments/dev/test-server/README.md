@@ -280,20 +280,27 @@ OTP key 파라미터를 삭제하려면 `prevent_destroy` 해제를 별도로 �
 호스트의 Caddy 컨테이너가 443에서 TLS 1.2 이상을 종단하고 app 컨테이너로 프록시한다.
 인증서는 Let's Encrypt가 TLS-ALPN-01로 발급·갱신하며 ACME 계정 키와 인증서는 데이터 볼륨의
 `/data/caddy`(root 전용)에 저장한다. 80은 열지 않는다. 비용 증분은 0 USD다.
-적용은 두 단계 PR로 나눈다. 이 문서는 1단계 구현을 다룬다. 2단계(8080 인바운드 규칙과
-`SECURITY-EXCEPTION` 삭제, app 루프백 게시, dev 세션 쿠키 `secure`)는 1단계의 HTTPS 확인 뒤 별도 PR로 낸다.
+적용은 두 단계 PR로 나눴다.
 
-1단계가 바꾸는 것은 443 인바운드 규칙 1개, `tls-domain` SSM 파라미터 1개, 인스턴스 Role의
-SSM 조회 목록(14개에서 15개), 배포 runtime과 `application-dev.yml`의 프록시 설정이다. 8080 규칙과
-app 게시 범위는 그대로라서 TLS가 실패해도 기존 평문 경로로 서비스가 이어진다.
+- 1단계(#394): 443 인바운드 규칙, `tls-domain` SSM 파라미터, 인스턴스 Role의 SSM 조회 목록(14개에서 15개),
+  배포 runtime의 Caddy와 `application-dev.yml`의 프록시 설정.
+- 2단계(#424): 8080 인바운드 규칙과 `SECURITY-EXCEPTION` 삭제, app 게시를 `127.0.0.1:8080` 하나로 제한,
+  dev 세션 쿠키 `secure=true`.
+
+2단계 이후 외부에서 닿는 경로는 443뿐이다. 8080은 호스트 안의 배포 health check가 쓴다. TLS가 실패하면
+대신할 평문 경로가 없다. 배포 runtime은 TLS override(`compose.tls.yaml`)의 `ports: !override`로 게시를
+대체하고, effective 설정의 app 게시가 루프백 하나가 아니면 publish 전에 실패한다. `/opt/qello/compose.yaml`만
+지정해 `up`을 실행하면 override가 빠져 전체 주소에 게시되므로 app은 배포 workflow로만 다시 만든다.
 
 ### 사전 준비 (사람)
 
 1. 도메인 등록 기관 DNS에 `<dev-api-domain>` A 레코드(Elastic IP)와 CAA 레코드
    `0 issue "letsencrypt.org"`, `0 issuewild ";"`를 둔다. AAAA 레코드는 두지 않는다. AAAA가 있으면
    Let's Encrypt가 IPv6로 검증을 시도해 실패한다. `dig`로 전파를 확인한다.
+   현재 DNS 업체는 CAA 타입을 지원하지 않아 test-server는 CAA 없이 진행한다(#424, 2026-12-23 결정). 다른 인증
+   기관도 이 이름의 인증서를 발급할 수 있는 위험이 남는다.
 2. SSM 세션에서 `docker compose version`이 v2.24.4 이상인지, `docker info`의 daemon `iptables`가 기본값(true)인지
-   확인한다(2단계 `!override`와 프록시 신뢰 전제).
+   확인한다(`!override`와 프록시 신뢰 전제).
 3. `infrastructure-apply` Environment secret `TF_VAR_TLS_DOMAIN`에 호스트명을 등록한다.
    repository variable은 로그에서 마스킹되지 않으므로 쓰지 않는다. 형식은 소문자 LDH 호스트명이며
    와일드카드와 IP 주소는 `tls_domain` validation과 runtime 검사가 모두 거부한다.
@@ -305,30 +312,44 @@ app 게시 범위는 그대로라서 TLS가 실패해도 기존 평문 경로로
 
 ### 적용 순서
 
+1단계(#394, 새 환경에서 처음 적용할 때):
+
 1. 사전 준비 1~3을 끝낸다.
-2. 1단계 PR을 병합하고 보호 workflow로 apply한다. 병합 직후 main push 자동 배포가 한 번 실행되는데,
-   apply 전이라 `tls-domain` 조회가 publish 전에 실패하고 기존 구성은 그대로 유지된다. 예상된 실패다.
+2. 1단계 PR을 병합하고 보호 workflow로 apply한다. 병합 직후 main push 자동 배포는 `tls-domain` 조회가
+   publish 전에 실패하고 기존 구성이 유지된다. 예상된 실패다.
 3. apply 뒤 배포 workflow를 `image_sha` 없이 수동 dispatch한다. runtime이 app 배포를 커밋한 다음 Caddy를 기동하고
    `https://<dev-api-domain>/actuator/health`가 CA 검증을 통과해야 성공한다.
 4. D-7 §10 확인 절차 1~5, 8을 수행하고 클라이언트 base URL을 `https://<dev-api-domain>`으로 전환하도록 공지한다.
-5. 2단계 PR로 8080 규칙을 삭제하고 배포 dispatch로 app을 루프백 게시로 전환한다. 확인 절차 6~7을 수행한다.
-   `SECURITY-EXCEPTION` 만료일 2026-12-31 전에 끝낸다.
+
+2단계(#424):
+
+1. 병합 전에 1단계 §10 확인 1~5, 8이 통과했고 클라이언트가 HTTPS 주소를 쓰는지 확인한다.
+2. 2단계 PR을 병합한다. `application-dev.yml`이 바뀌어 main push 자동 배포가 바로 돌고, 이 배포가 app을
+   루프백 게시로 바꾼다. 따라서 외부 평문 접속은 apply 전인 이 시점에 끊긴다. 자동 배포가 끝날 때까지 기다린다.
+3. 보호 workflow로 apply한다. 예상 Plan은 삭제 1(8080 인바운드 규칙), 생성·변경·교체 0이다. 다르면 중단한다.
+4. 배포 workflow를 `image_sha` 없이 수동 dispatch해 게시 범위를 다시 검증한다.
+5. D-7 §10 확인 6, 7과 HTTPS 로그인 쿠키의 `Secure` 속성을 확인한다. `SECURITY-EXCEPTION` 만료일
+   2026-12-31 전에 끝낸다.
 
 확인 절차의 명령과 판정 기준은 `docs/reports/infrastructure/gh-394-D-7.md` §10에 있다.
 결과에는 성공 여부와 날짜만 남기고 실제 도메인·IP는 저장소에 기록하지 않는다.
 
 ### 배포 실패와 롤백
 
-- TLS 단계(`runtime tls FAILED`)가 실패해도 app 배포는 이미 커밋되어 `pending.json`이 남지 않는다. DNS·CAA를
+- TLS 단계(`runtime tls FAILED`)가 실패해도 app 배포는 이미 커밋되어 `pending.json`이 남지 않는다. app은
+  루프백에만 게시되므로 TLS가 복구될 때까지 외부 접속은 되지 않는다. DNS·CAA를
   고치고 `dig`로 전파를 확인한 뒤 일반 배포를 다시 실행한다. Let's Encrypt의 실패 검증 한도(같은 계정·호스트명
   시간당 5회)가 있어 확인 없이 반복 배포하지 않는다. 설정이 같아 Caddy가 재생성되지 않았다면 첫 probe가 실패할 때만
   runtime이 Caddy를 한 번 재기동한다.
 - 이미지 rollback(`image_sha` 지정)은 SSM을 조회하지 않고 기존 `tls.env`를 그대로 쓰며 TLS 파일을 템플릿에서 다시
   만든다. rollback 세트(`.env`, `compose.push.yaml`)와 분리되어 있어 Caddy 구성이 TLS 이전으로 되돌아가지 않는다.
   TLS를 적용한 적 없는 호스트의 rollback은 `runtime tls SKIPPED`로 끝난다.
-- TLS 자체를 철회하려면 1단계 revert PR과 보호 apply, 이어서 runtime을 되돌린 배포를 실행하고 사람이
-  `docker compose rm -sf caddy`로 컨테이너를 내린다. 8080 규칙이 남아 있는 동안에는 평문 경로로 돌아간다.
-  2단계 이후 평문 복귀는 2단계 revert와 `SECURITY-EXCEPTION` 재승인이 필요하다.
+- rollback도 TLS 파일을 현재 runtime에서 다시 만들기 때문에, 1단계 때 만든 `compose.tls.yaml`이 남은
+  호스트도 루프백 게시가 된다. 이 보장은 dispatch에 선택한 ref의 runtime을 따른다. 2단계 이전 ref로 dispatch하면
+  전체 주소에 게시하므로 `main`에서 실행한다. 2단계 이전 이미지로 rollback하면 세션 쿠키의 `Secure`가 빠진다.
+- 평문 복귀는 설정 변경만으로 할 수 없다. 2단계 revert(8080 인바운드 규칙과 루프백 게시)의 보호 apply와 배포,
+  그리고 `SECURITY-EXCEPTION` 재승인이 필요하며 2026-12-31 이후에는 예외 연장 승인 없이 불가능하다.
+  TLS 장애는 원인 수정과 Caddy 재시작을 우선한다.
 
 ### 월간 점검
 
@@ -389,8 +410,7 @@ apply 후 신고서 증빙은 다음 순서로 캡처한다. 상세 절차와 �
 
 ## 알려진 제약
 
-- 8080은 TLS 없이 평문 HTTP로 전체 공개된다(`SECURITY-EXCEPTION`,
-  설계 보고서 §5 S-1). 테스트 계정과 테스트 데이터만 사용한다. D-7 2단계가 적용되면 이 규칙을 닫는다(만료 2026-12-31).
+- 외부 접속은 443(HTTPS)만 가능하다. 8080 평문 공개 예외(D-3 §5 S-1)는 D-7 2단계(#424)에서 종료했다.
 - 이 스택만으로는 애플리케이션이 정상 기동하지 않을 수 있다.
   `application.yml`의 알림(FCM) 관련 설정 등 기본값이 없는 속성이
   남아 있으면 컨테이너가 크래시 루프에 빠진다. dev 프로파일로 이 속성들을
