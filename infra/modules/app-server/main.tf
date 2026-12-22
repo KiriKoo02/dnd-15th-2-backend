@@ -2,12 +2,12 @@ data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
 # --- Security Group ---------------------------------------------------------
-# 인바운드는 app_port와 443(D-7 TLS 종단)만 연다. 22번 포트는 열지 않고 SSM
+# 인바운드는 443(D-7 TLS 종단)만 연다. 22번 포트는 열지 않고 SSM
 # Session Manager로만 접속한다(D-3 §5). 아웃바운드는 ECR·SSM·S3·ACME 호출에
 # 필요한 443만 허용해 최소화한다(D-3 §5 "네트워크 제한").
 
 # description은 ForceNew 속성이라 바꾸면 보안 그룹이 교체되어 인스턴스 연결이
-# 끊긴다. 현재 의미(app_port와 443 인바운드)와 문구가 다르지만 그대로 둔다(D-7 R-7).
+# 끊긴다. 현재 의미(443 인바운드만)와 문구가 다르지만 그대로 둔다(D-7 R-7).
 resource "aws_security_group" "this" {
   name        = "${var.project_prefix}-${var.name}-sg"
   description = "Test server inbound app_port, outbound HTTPS only"
@@ -16,28 +16,6 @@ resource "aws_security_group" "this" {
   tags = merge(var.tags, {
     Name = "${var.project_prefix}-${var.name}-sg"
   })
-}
-
-# SECURITY-EXCEPTION
-# 이유: dev 테스트 서버이고 프론트 개발자의 송신 IP가 유동적이라 고정 허용
-#       목록을 둘 수 없다. TLS 없이 평문 HTTP로 전체 공개한다.
-# 범위: 이 인스턴스의 app_port
-# 보완 통제: 테스트 계정과 테스트 데이터만 사용하고, 액세스 토큰 비밀값을
-#            로컬·프로덕션과 분리하며 토큰 만료를 짧게 유지한다.
-# 소유자: 백엔드팀(tkv00)
-# 만료일: 2026-12-31
-# 추적: #229 D-3 §5 S-1, #233
-#
-# AWS 제약: 보안 그룹 규칙의 description은 256자 미만이어야 하고 한글을
-# 포함하지 않는 제한된 ASCII 집합만 허용한다. 예외 전문은 위 주석에 두고
-# description에는 단문만 남긴다(#268 — 한글 설명으로 apply가 거부되어 발견).
-resource "aws_vpc_security_group_ingress_rule" "app_port" {
-  security_group_id = aws_security_group.this.id
-  description       = "SECURITY-EXCEPTION: public plaintext HTTP to app_port (see #229 D-3 S-1, expires 2026-12-31)"
-  from_port         = var.app_port
-  to_port           = var.app_port
-  ip_protocol       = "tcp"
-  cidr_ipv4         = var.allowed_ingress_cidr
 }
 
 # 443을 특정 CIDR로 좁히면 안 된다. Let's Encrypt의 TLS-ALPN-01 검증과 갱신 검증은

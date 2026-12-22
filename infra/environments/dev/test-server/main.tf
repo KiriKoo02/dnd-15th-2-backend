@@ -286,11 +286,10 @@ module "app_server" {
   vpc_id    = module.network.vpc_id
   subnet_id = module.network.public_subnet_id
 
-  instance_type        = var.instance_type
-  app_port             = var.app_port
-  allowed_ingress_cidr = var.allowed_ingress_cidr
-  root_volume_size     = var.root_volume_size
-  data_volume_size     = var.data_volume_size
+  instance_type    = var.instance_type
+  app_port         = var.app_port
+  root_volume_size = var.root_volume_size
+  data_volume_size = var.data_volume_size
 
   ecr_repository_arn  = aws_ecr_repository.app.arn
   ecr_registry        = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
