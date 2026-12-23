@@ -37,6 +37,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import com.dnd.qello.account.sweep.AccountWithdrawalSweepWorker;
 import com.dnd.qello.direction.matching.DirectionMatchingWorker;
 import com.dnd.qello.direction.sweep.CoordinatePurgeSweepWorker;
+import com.dnd.qello.direction.sweep.LocationUsagePurgeSweepWorker;
 import com.dnd.qello.direction.sweep.RecipientExpirationSweepWorker;
 import com.dnd.qello.direction.sweep.SkipConfirmationSweepWorker;
 import com.dnd.qello.filtering.moderation.AnswerModerationDeadlineWorker;
@@ -58,6 +59,7 @@ import com.dnd.qello.scheduling.adapter.AnswerModerationExecutionScheduledAdapte
 import com.dnd.qello.scheduling.adapter.AnswerModerationVerdictScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.CoordinatePurgeSweepScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.DirectionMatchingScheduledAdapter;
+import com.dnd.qello.scheduling.adapter.LocationUsagePurgeSweepScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.NotificationFanOutScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.PushDeliveryDispatchScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.RecipientExpirationSweepScheduledAdapter;
@@ -65,6 +67,7 @@ import com.dnd.qello.scheduling.adapter.RecipientNotificationFanOutScheduledAdap
 import com.dnd.qello.scheduling.adapter.ReportResolutionFanOutScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.SkipConfirmationSweepScheduledAdapter;
 import com.dnd.qello.scheduling.config.CoordinatePurgeSweepProperties;
+import com.dnd.qello.scheduling.config.LocationUsagePurgeSweepProperties;
 import com.dnd.qello.scheduling.config.WorkerSchedulingProperties;
 import com.dnd.qello.scheduling.observability.WorkerMetrics;
 
@@ -117,6 +120,7 @@ class WorkerSchedulingConfigurationTest {
 					assertThat(context).doesNotHaveBean(WorkerInstanceIdentity.class);
 					assertThat(context).doesNotHaveBean(WorkerMetrics.class);
 					assertThat(context).doesNotHaveBean(DirectionMatchingScheduledAdapter.class);
+					assertThat(context).doesNotHaveBean(LocationUsagePurgeSweepScheduledAdapter.class);
 					assertThat(context).doesNotHaveBean(RecipientNotificationFanOutScheduledAdapter.class);
 					assertThat(context).doesNotHaveBean(NotificationFanOutScheduledAdapter.class);
 					assertThat(context).doesNotHaveBean(ReportResolutionFanOutScheduledAdapter.class);
@@ -147,7 +151,7 @@ class WorkerSchedulingConfigurationTest {
 	}
 
 	@Test
-	@DisplayName("GH-366 UNIT-006: 실제 dev scheduler는 좌표 파기를 포함한 여섯 worker에 바인딩된 batch와 lease·retry를 전달한다")
+	@DisplayName("실제 dev scheduler는 좌표·원장 파기를 포함한 일곱 worker에 바인딩된 batch와 lease·retry를 전달한다")
 	void devSchedulerInvokesEachWorkerWithBoundCommandsAndShutsDown() {
 		DevWorkers workers = new DevWorkers();
 		AtomicReference<ThreadPoolTaskScheduler> schedulerReference = new AtomicReference<>();
@@ -160,7 +164,8 @@ class WorkerSchedulingConfigurationTest {
 				.withBean(ReportResolutionFanOutWorker.class, () -> workers.report)
 				.withBean(PushDeliveryDispatchWorker.class, () -> workers.push)
 				.withBean(CoordinatePurgeSweepWorker.class, () -> workers.purge)
-				.withUserConfiguration(CoordinatePurgePropertiesConfiguration.class)
+				.withBean(LocationUsagePurgeSweepWorker.class, () -> workers.usagePurge)
+				.withUserConfiguration(PurgePropertiesConfiguration.class)
 				.run(context -> {
 					assertThat(context).hasNotFailed();
 					ThreadPoolTaskScheduler scheduler = context.getBean(ThreadPoolTaskScheduler.class);
@@ -174,15 +179,30 @@ class WorkerSchedulingConfigurationTest {
 					assertThat(context).hasSingleBean(ReportResolutionFanOutScheduledAdapter.class);
 					assertThat(context).hasSingleBean(PushDeliveryDispatchScheduledAdapter.class);
 					assertThat(context).hasSingleBean(CoordinatePurgeSweepScheduledAdapter.class);
+					assertThat(context).hasSingleBean(LocationUsagePurgeSweepScheduledAdapter.class);
 					assertExcludedDevAdapters(context);
 					assertDevWorkerCommands(workers, properties, context.getBean(WorkerInstanceIdentity.class).owner());
 					var purge = context.getBean(CoordinatePurgeSweepProperties.class);
 					assertThat(workers.purgeCall.await()).isEqualTo(new CoordinatePurgeSweepWorker.BatchCommand(
 							purge.batchSize(), purge.maxBatchesPerRun(), DEV_WORKER_AT));
+					assertThat(workers.usagePurgeCall.await())
+							.isEqualTo(new LocationUsagePurgeSweepWorker.BatchCommand(500, 10));
 				});
 
 		assertThat(schedulerReference).hasValueSatisfying(
 				scheduler -> assertThat(scheduler.getScheduledThreadPoolExecutor().isShutdown()).isTrue());
+	}
+
+	@Test
+	@DisplayName("전역 스케줄러가 켜져 있어도 원장 파기 플래그만 꺼서 원장 파기를 중단할 수 있다")
+	void disablesOnlyLocationUsagePurgeAdapter() {
+		runner.withUserConfiguration(LocationUsagePurgeSweepScheduledAdapter.class)
+				.withPropertyValues("qello.worker.scheduling.enabled=true", "qello.worker.scheduling.pool-size=1",
+						"qello.worker.scheduling.location-usage-purge-sweep.enabled=false")
+				.run(context -> {
+					assertThat(context).hasSingleBean(ThreadPoolTaskScheduler.class);
+					assertThat(context).doesNotHaveBean(LocationUsagePurgeSweepScheduledAdapter.class);
+				});
 	}
 
 	private ApplicationContextRunner devConfigDataRunner() {
@@ -258,12 +278,14 @@ class WorkerSchedulingConfigurationTest {
 		private final ReportResolutionFanOutWorker report = mock(ReportResolutionFanOutWorker.class);
 		private final PushDeliveryDispatchWorker push = mock(PushDeliveryDispatchWorker.class);
 		private final CoordinatePurgeSweepWorker purge = mock(CoordinatePurgeSweepWorker.class);
+		private final LocationUsagePurgeSweepWorker usagePurge = mock(LocationUsagePurgeSweepWorker.class);
 		private final ObservedCommand<DirectionMatchingWorker.BatchCommand> matchingCall = new ObservedCommand<>();
 		private final ObservedCommand<RecipientNotificationFanOutWorker.BatchCommand> recipientCall = new ObservedCommand<>();
 		private final ObservedCommand<NotificationFanOutWorker.BatchCommand> notificationCall = new ObservedCommand<>();
 		private final ObservedCommand<ReportResolutionFanOutWorker.BatchCommand> reportCall = new ObservedCommand<>();
 		private final ObservedCommand<PushDeliveryDispatchWorker.BatchCommand> pushCall = new ObservedCommand<>();
 		private final ObservedCommand<CoordinatePurgeSweepWorker.BatchCommand> purgeCall = new ObservedCommand<>();
+		private final ObservedCommand<LocationUsagePurgeSweepWorker.BatchCommand> usagePurgeCall = new ObservedCommand<>();
 
 		private DevWorkers() {
 			when(matching.processBatch(any())).thenAnswer(invocation -> matchingCall.record(
@@ -280,13 +302,15 @@ class WorkerSchedulingConfigurationTest {
 					null);
 			when(purge.processBatch(any())).thenAnswer(invocation -> purgeCall.record(invocation.getArgument(0),
 					new CoordinatePurgeSweepWorker.CoordinatePurgeResult(none, none)));
+			when(usagePurge.processBatch(any())).thenAnswer(invocation -> usagePurgeCall.record(invocation.getArgument(0),
+					new LocationUsagePurgeSweepWorker.BatchResult(0, 0, false, null)));
 		}
 	}
 
 	// 애플리케이션은 @ConfigurationPropertiesScan으로 등록하지만 이 runner는 scan을 쓰지 않으므로 실제 dev
 	// 값을 직접 바인딩한다.
-	@EnableConfigurationProperties(CoordinatePurgeSweepProperties.class)
-	static class CoordinatePurgePropertiesConfiguration {
+	@EnableConfigurationProperties({CoordinatePurgeSweepProperties.class, LocationUsagePurgeSweepProperties.class})
+	static class PurgePropertiesConfiguration {
 	}
 
 	@Test

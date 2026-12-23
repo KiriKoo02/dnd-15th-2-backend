@@ -35,6 +35,29 @@ Enum location_consent_action {
   WITHDRAW
 }
 
+Table location_usage_record [headercolor: #4E79A7] {
+  id bigint [pk, increment]
+  subject_user_id bigint [not null]
+  acquisition_source varchar(32) [not null]
+  service_name varchar(64) [not null]
+  operation_code varchar(16) [not null]
+  provided_to varchar(100)
+  used_at timestamptz [not null]
+
+  indexes {
+    (used_at, id) [name: 'location_usage_record_used_at_id_idx']
+  }
+
+  Note: '''
+V42(#435). 계정 FK 없이 남기는 위치정보 이용·제공사실 원장. 좌표와 파생 거리·방위는 저장하지 않는다. 제공받는 자는 현재 NULL. 서버 처리 시각 기준 186일 초과 행만 주기 파기한다.
+ck_location_usage_record_subject: CHECK (subject_user_id > 0)
+ck_location_usage_record_source: CHECK (acquisition_source = 'DEVICE')
+ck_location_usage_record_service: CHECK (service_name = 'Qello 방향 글 전달')
+ck_location_usage_record_operation: CHECK (operation_code IN ('UPDATE', 'PREVIEW', 'SEND', 'MATCH'))
+ck_location_usage_record_provided_to: CHECK (provided_to IS NULL OR provided_to ~ '[^[:space:]]')
+  '''
+}
+
 Table location_consent_history {
   id bigint [pk, increment]
   user_id bigint [not null]
@@ -1882,6 +1905,7 @@ TableGroup account_and_location {
   user_private_attribute
   active_user_presence
   recipient_receive_state
+  location_usage_record
 }
 
 // 그룹 색상 #DCE3EE. 백오피스 운영자와 앱 기기의 인증 자격증명. 제품 논리 스키마가 아니라 백엔드 인증 부록이다

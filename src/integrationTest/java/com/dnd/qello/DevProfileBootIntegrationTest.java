@@ -10,6 +10,8 @@
  * Extended at: 2026-12-04T03:10:25+09:00
  * Source scenario: TEST-PLAN-GH-377-OPERATOR-OTP-INT-012
  * Source scenario: TEST-PLAN-GH-395-COORDINATE-PURGE-INT-011 (coordinate purge adapter, added 2026-12-03T18:14:02Z)
+ * Extended at: 2026-12-23T14:07:54Z
+ * Source scenario: TEST-PLAN-GH-435-LOCATION-USAGE-RECORD-UNIT-002 (dev 파기 스케줄 등록)
  */
 package com.dnd.qello;
 
@@ -78,6 +80,7 @@ import com.dnd.qello.scheduling.adapter.AnswerModerationExecutionScheduledAdapte
 import com.dnd.qello.scheduling.adapter.AnswerModerationVerdictScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.CoordinatePurgeSweepScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.DirectionMatchingScheduledAdapter;
+import com.dnd.qello.scheduling.adapter.LocationUsagePurgeSweepScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.NotificationFanOutScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.PushDeliveryDispatchScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.RecipientExpirationSweepScheduledAdapter;
@@ -146,7 +149,7 @@ class DevProfileBootIntegrationTest extends PostgisContainerIntegrationTestSuppo
 	private JdbcTemplate jdbc;
 
 	@Test
-	@DisplayName("INT-001: dev 설정은 좌표 파기를 포함한 여섯 worker와 실제 FCM 및 AES를 등록하고 제외 worker를 켜지 않는다")
+	@DisplayName("INT-001: dev 설정은 기존 여섯 worker와 원장 파기, 실제 FCM 및 AES를 등록하고 제외 worker를 켜지 않는다")
 	void devProfileContextLoads() {
 		assertThat(context.getBeansOfType(PushTokenProtector.class).values()).containsExactly(protector);
 		assertThat(protector).isInstanceOf(AesGcmPushTokenProtector.class);
@@ -174,7 +177,8 @@ class DevProfileBootIntegrationTest extends PostgisContainerIntegrationTestSuppo
 				NotificationFanOutWorker.class, ReportResolutionFanOutWorker.class, PushDeliveryDispatchWorker.class,
 				DirectionMatchingScheduledAdapter.class, RecipientNotificationFanOutScheduledAdapter.class,
 				NotificationFanOutScheduledAdapter.class, ReportResolutionFanOutScheduledAdapter.class,
-				PushDeliveryDispatchScheduledAdapter.class, CoordinatePurgeSweepScheduledAdapter.class)) {
+				PushDeliveryDispatchScheduledAdapter.class, CoordinatePurgeSweepScheduledAdapter.class,
+				LocationUsagePurgeSweepScheduledAdapter.class)) {
 			assertThat(context.getBeansOfType(type)).as(type.getSimpleName()).hasSize(1);
 		}
 		for (Class<?> type : List.of(RecipientExpirationSweepScheduledAdapter.class,
@@ -187,14 +191,20 @@ class DevProfileBootIntegrationTest extends PostgisContainerIntegrationTestSuppo
 
 	private void assertScheduledTasks() {
 		Object purgeAdapter = context.getBean(CoordinatePurgeSweepScheduledAdapter.class);
-		assertThat(BOUNDARIES.tasks).hasSize(6);
+		Object usagePurgeAdapter = context.getBean(LocationUsagePurgeSweepScheduledAdapter.class);
+		assertThat(BOUNDARIES.tasks).hasSize(7);
 		assertThat(BOUNDARIES.tasks).extracting(task -> task.runnable().getTarget())
 				.containsExactlyInAnyOrder(context.getBean(DirectionMatchingScheduledAdapter.class),
 						context.getBean(RecipientNotificationFanOutScheduledAdapter.class),
 						context.getBean(NotificationFanOutScheduledAdapter.class),
 						context.getBean(ReportResolutionFanOutScheduledAdapter.class),
-						context.getBean(PushDeliveryDispatchScheduledAdapter.class), purgeAdapter);
+						context.getBean(PushDeliveryDispatchScheduledAdapter.class), purgeAdapter, usagePurgeAdapter);
 		assertThat(BOUNDARIES.tasks).allSatisfy(task -> {
+			if (task.runnable().getTarget() == usagePurgeAdapter) {
+				assertThat(task.delay()).isEqualTo(Duration.ofMinutes(5));
+				assertThat(task.runnable().getMethod().getName()).isEqualTo("runOnce");
+				return;
+			}
 			Duration expected = task.runnable().getTarget() == purgeAdapter
 					? Duration.ofMinutes(1)
 					: Duration.ofSeconds(5);

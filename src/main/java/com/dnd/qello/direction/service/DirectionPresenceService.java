@@ -14,10 +14,13 @@ import com.dnd.qello.account.repository.AccountLockRepository;
 import com.dnd.qello.direction.config.DirectionPresenceProperties;
 import com.dnd.qello.direction.consent.LocationConsentService;
 import com.dnd.qello.direction.domain.ActiveUserPresence;
+import com.dnd.qello.direction.domain.LocationUsageRecord;
+import com.dnd.qello.direction.domain.LocationUsageRecord.Operation;
 import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.gate.LocationCollectionGate;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 
 import lombok.RequiredArgsConstructor;
 
@@ -32,6 +35,7 @@ public class DirectionPresenceService {
 	private final Clock clock;
 	private final LocationCollectionGate locationCollectionGate;
 	private final LocationConsentService locationConsentService;
+	private final LocationUsageRecordRepository usageRecords;
 
 	@Transactional
 	public boolean update(long userId, UpdateCommand command) {
@@ -53,15 +57,18 @@ public class DirectionPresenceService {
 					"현재 계정은 위치 정보를 갱신할 수 없습니다");
 		}
 
-		validateCommand(command);
+		Instant at = clock.instant();
+		validateCommand(command, at);
 		Instant expiresAt = command.observedAt().plus(properties.ttl());
 		ActiveUserPresence presence = ActiveUserPresence.create(userId, command.latitude(), command.longitude(), null,
 				account.getCoarseRegionCode(), command.accuracyMeters(), command.receiveAllowed(), command.observedAt(),
 				expiresAt);
-		return presenceRepository.saveIfNewer(presence);
+		boolean updated = presenceRepository.saveIfNewer(presence);
+		usageRecords.append(new LocationUsageRecord(userId, Operation.UPDATE, at));
+		return updated;
 	}
 
-	private void validateCommand(UpdateCommand command) {
+	private void validateCommand(UpdateCommand command, Instant now) {
 		if (command.latitude() == null || command.longitude() == null || command.accuracyMeters() == null
 				|| command.receiveAllowed() == null || command.observedAt() == null) {
 			throw new DirectionException(DirectionErrorCode.REQUIRED_VALUE_MISSING, null, "presence 필수 값이 없습니다");
@@ -72,7 +79,6 @@ public class DirectionPresenceService {
 					"위치 정확도가 허용 범위를 벗어났습니다");
 		}
 
-		Instant now = Instant.now(clock);
 		if (command.observedAt().isAfter(now.plus(properties.maxFutureSkew()))
 				|| command.observedAt().isBefore(now.minus(properties.maxObservationAge()))) {
 			throw new DirectionException(DirectionErrorCode.INVALID_TIME_ORDER, "observedAt",

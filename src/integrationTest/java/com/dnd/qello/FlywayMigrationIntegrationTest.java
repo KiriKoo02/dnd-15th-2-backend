@@ -12,6 +12,8 @@
  * TEST-PLAN-GH-375-OPERATOR-ACCESS-LOG-INT-001 (V34 latest version and catalog, added 2026-11-22T22:02:56+09:00),
  * TEST-PLAN-GH-376-OPERATOR-PASSWORD-POLICY-INT-001 (V35 latest version, column and backfill, added 2026-11-24T23:50:07+09:00)
  * Source scenario: TEST-PLAN-GH-388-COORDINATE-ENCRYPTION-INT-001 (V37 catalog, added 2026-11-24T17:42:01.738Z)
+ * Extended at: 2026-12-23T14:07:54Z
+ * Source scenario: TEST-PLAN-GH-435-LOCATION-USAGE-RECORD-INT-009
  * Source scenario: TEST-PLAN-GH-377-OPERATOR-OTP-INT-001 (V39 latest version and catalog, added 2026-12-04T03:10:25+09:00)
  * Source scenario: TEST-PLAN-GH-395-COORDINATE-PURGE-INT-009 (V38 latest version and purge indexes, added 2026-12-03T18:14:02Z)
  * Source scenario: TEST-PLAN-GH-405-APP-BOOTSTRAP-NOTICE-INT-007 (added 2026-12-08T21:53:21+09:00)
@@ -82,6 +84,7 @@ class FlywayMigrationIntegrationTest extends PostgisContainerIntegrationTestSupp
 			"push_dispatch_group_member",
 			"push_daily_budget",
 			"app_version_policy",
+			"location_usage_record",
 			"notice");
 
 	private static final Set<String> EXPECTED_INDEXES = Set.of(
@@ -158,6 +161,7 @@ class FlywayMigrationIntegrationTest extends PostgisContainerIntegrationTestSupp
 			"uq_push_dispatch_group_member_notification",
 			"user_account_withdrawal_due_idx",
 			"operator_access_log_occurred_at_idx",
+			"location_usage_record_used_at_id_idx",
 			"notice_popup_start_idx",
 			"notice_popup_end_idx");
 
@@ -186,7 +190,7 @@ class FlywayMigrationIntegrationTest extends PostgisContainerIntegrationTestSupp
 			"ct_media_status_preserves_content",
 			"ct_answer_reaction_reactor_can_view");
 
-	private static final int LATEST_MIGRATION_VERSION = 41;
+	private static final int LATEST_MIGRATION_VERSION = 42;
 
 	@Autowired
 	private Flyway flyway;
@@ -234,6 +238,12 @@ class FlywayMigrationIntegrationTest extends PostgisContainerIntegrationTestSupp
 	void catalogMatchesApprovedManifest() {
 		assertCatalogObjectNames();
 
+		assertConstraintCounts();
+		assertOtherCatalogCounts();
+		assertDirectionSeedAndReactionKey();
+	}
+
+	private void assertConstraintCounts() {
 		List<ConstraintDescriptor> constraints = jdbcTemplate.query("""
 				SELECT c.relname, pc.contype::text
 				FROM pg_constraint pc
@@ -263,8 +273,7 @@ class FlywayMigrationIntegrationTest extends PostgisContainerIntegrationTestSupp
 		// ck_answer_distance_m, ck_answer_edit_count, ck_answer_edit_count_edited_at
 		// 6개를 추가해 101에서 111이 됐고, V9(#88)이 국가 CHECK 2개를 추가했다.
 		// V19(#153)이 report.ck_report_sub_reason 1개를 추가해 116에서 117이 됐다
-		// (ck_report_reason·ck_notification_target은 같은 이름으로 교체돼 순증가는
-		// 없다).
+		// (ck_report_reason·ck_notification_target은 같은 이름으로 교체돼 순증가는 없다).
 		// V20(#113)이 operator_action_audit의 CHECK 7개(operator_user_id, target_key,
 		// reason_code, reason_text, policy_version, action_type, target_type)를 추가해
 		// 117에서 124가 됐다.
@@ -274,15 +283,18 @@ class FlywayMigrationIntegrationTest extends PostgisContainerIntegrationTestSupp
 		// V28(#180)이 group CHECK 7개와 budget count CHECK 1개를 추가해 133이 됐다.
 		// V33(#337)이 ck_user_account_withdrawal_requested_at 1개를 추가해 134가 됐다
 		// (ck_user_account_status는 같은 이름으로 교체돼 순증가는 없다).
-		// V34(#375)가 operator_access_log의 CHECK 8개(event_type, operator,
-		// operator_required,
-		// client_address, http_method, request_path, http_status, result_code)를 추가해
-		// 142가 됐다.
+		// V34(#375)가 operator_access_log의 CHECK 8개를 추가해 142가 됐다.
+		// event_type, operator, operator_required, client_address, http_method,
+		// request_path, http_status, result_code.
 		// V37(#388)이 ck_post_audience_origin 1개를 제거해 141이 됐다.
 		// V39(#377)이 ck_operator_credential_otp_last_used_step 1개를 추가해 142가 됐다
 		// (ck_operator_access_log_event_type은 같은 이름으로 교체돼 순증가는 없다).
 		// V41이 이 카탈로그 집계에 앱 버전 정책과 공지 제약을 5개 더한다.
-		assertThat(countConstraints(constraints, "c")).isEqualTo(147);
+		// V42가 위치정보 원장 CHECK 5개를 더한다.
+		assertThat(countConstraints(constraints, "c")).isEqualTo(152);
+	}
+
+	private void assertOtherCatalogCounts() {
 		// V20(#113)이 operator_action_audit의 조회 인덱스 2개를 추가해 62에서 64가 됐다.
 		// V21(#168)이 uq_user_account_nickname_ci 1개를 추가해 64에서 65가 됐다.
 		// CREATE UNIQUE INDEX로 만든 부분 인덱스라 pg_constraint에는 잡히지 않는다 —
@@ -296,10 +308,13 @@ class FlywayMigrationIntegrationTest extends PostgisContainerIntegrationTestSupp
 		// V38(#395)이 좌표 파기 조회용 active_user_presence_purge_idx,
 		// post_audience_origin_purge_idx 2개를 추가해
 		// 73이 됐다.
-		assertThat(EXPECTED_INDEXES).hasSize(75);
+		// V42가 위치정보 원장 파기용 인덱스 하나를 더한다.
+		assertThat(EXPECTED_INDEXES).hasSize(76);
 		assertThat(EXPECTED_FUNCTIONS).hasSize(11);
 		assertThat(EXPECTED_TRIGGERS).hasSize(10);
+	}
 
+	private void assertDirectionSeedAndReactionKey() {
 		List<String> answerReactionPkColumns = jdbcTemplate.queryForList("""
 				SELECT a.attname
 				FROM pg_constraint pc

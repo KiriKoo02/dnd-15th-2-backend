@@ -25,12 +25,15 @@ import com.dnd.qello.direction.domain.DirectionPost;
 import com.dnd.qello.direction.domain.DirectionPostModerationStatus;
 import com.dnd.qello.direction.domain.DirectionPostStatus;
 import com.dnd.qello.direction.domain.DirectionScheme;
+import com.dnd.qello.direction.domain.LocationUsageRecord;
+import com.dnd.qello.direction.domain.LocationUsageRecord.Operation;
 import com.dnd.qello.direction.domain.PostAudience;
 import com.dnd.qello.direction.domain.PostRecipient;
 import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.DirectionPostRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 import com.dnd.qello.direction.repository.PostAudienceRepository;
 import com.dnd.qello.direction.repository.PostRecipientRepository;
 import com.dnd.qello.direction.repository.RecipientReceiveStateRepository;
@@ -71,6 +74,7 @@ public class DirectionMatchingWorker {
 	private final PlatformTransactionManager transactionManager;
 	private final Clock clock;
 	private final AccountRepository accountRepository;
+	private final LocationUsageRecordRepository usageRecords;
 
 	/**
 	 * due matching event만 점유하고 event별로 독립 transaction을 실행한다.
@@ -269,6 +273,7 @@ public class DirectionMatchingWorker {
 		PostRecipient recipient = recipientRepository.save(PostRecipient.available(post.getId(), candidate.userId(),
 				distanceBandPolicy.forDistance(distanceM), candidate.bearingDegrees(), candidate.matchedRegionCode(),
 				at, candidate.inboundBearingDegrees(), distanceM));
+		usageRecords.append(new LocationUsageRecord(candidate.userId(), Operation.MATCH, at));
 		outboxEventRepository.save(confirmedEvent(post.getId(), recipient.getId(), candidate.userId(), at));
 	}
 

@@ -60,6 +60,12 @@ V41(#405)은 V40 가입 약관 이력 다음에 앱 스플래시용 FK 없는 �
 
 ## 방향 발송·수신·답변
 
+V42(#435)의 `location_usage_record`는 위치 갱신, 미리보기, 신규 발송 및 새 수신자 확정과
+같은 트랜잭션에 이용·제공 사실을 한 행씩 추가한다. 좌표·거리·방위는 저장하지 않고
+`provided_to`는 현재 NULL이다. 계정 물리 삭제 후에도 보존하도록 사용자 FK가 없으며,
+`(used_at, id)` 인덱스로 서버 처리 시각 기준 186일을 초과한 행만 주기적으로 파기한다.
+이 테이블은 아래 V28 스냅샷 집계에 포함되지 않는다.
+
 ```mermaid
 erDiagram
   direction_scheme ||--o{ direction_segment : defines

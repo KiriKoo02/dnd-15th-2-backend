@@ -19,11 +19,14 @@ import com.dnd.qello.direction.consent.LocationConsentService;
 import com.dnd.qello.direction.domain.ActiveUserPresence;
 import com.dnd.qello.direction.domain.DirectionPost;
 import com.dnd.qello.direction.domain.DirectionScheme;
+import com.dnd.qello.direction.domain.LocationUsageRecord;
+import com.dnd.qello.direction.domain.LocationUsageRecord.Operation;
 import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.gate.LocationCollectionGate;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.DirectionSchemeRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 
 import lombok.RequiredArgsConstructor;
 
@@ -50,7 +53,9 @@ public class DirectionPostApplicationService {
 	private final Clock clock;
 	private final LocationCollectionGate locationCollectionGate;
 	private final LocationConsentService locationConsentService;
+	private final LocationUsageRecordRepository usageRecords;
 
+	@Transactional
 	public DirectionPreviewResult preview(long senderId) {
 		locationCollectionGate.ensureEnabled();
 		locationConsentService.ensureConsented(senderId);
@@ -58,8 +63,11 @@ public class DirectionPostApplicationService {
 		ensureActiveUser(senderId);
 		currentPresence(senderId, at);
 		DirectionScheme scheme = activeConfiguredScheme();
-		return postService.previewAll(new DirectionPostService.PreviewAllCommand(senderId, scheme.getId(),
-				policy.minDistanceMeters(), policy.maxDistanceMeters(), null, at));
+		DirectionPreviewResult result = postService
+				.previewAll(new DirectionPostService.PreviewAllCommand(senderId, scheme.getId(),
+						policy.minDistanceMeters(), policy.maxDistanceMeters(), null, at));
+		usageRecords.append(new LocationUsageRecord(senderId, Operation.PREVIEW, at));
+		return result;
 	}
 
 	// replay와 send가 각자 쓰기 트랜잭션을 연다. 클래스 read-only 트랜잭션에 합류하면 쓰기가 실패하므로
