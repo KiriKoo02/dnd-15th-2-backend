@@ -35,11 +35,18 @@ advisory 원본 ID 또는 alias와 package/version이 모두 일치해야 적용
 wildcard·중복·빈 필드·잘못된 타입은 실패하며 만료일 당일 00:00 UTC부터
 해당 취약점 검출 여부와 무관하게 실패한다. 예외 연장도 새 리뷰가 필요하다.
 
-현재 Spring MVC 6.2.19의 GHSA-j9f9-w8pj-32f8와 GHSA-pc63-qcmh-9cmg를
-2027-01-06까지 한정한다(추적 이슈 #408, 갱신 #409). 공개 Maven 저장소의 6.2 계열은 6.2.19까지이며
-advisory의 공개 수정 버전은 7.0.9다. Boot 4 마이그레이션은 이번 범위가 아니므로
-이 예외는 위험 수용과 완화책에 대한 사람 리뷰가 필요하다. 이 등록은 취약점 수정이나
-완화책 적용을 의미하지 않는다.
+다음 예외는 모두 2027-01-06까지 한정한다(추적 이슈 #408). 2026-12-23 Maven Central에서
+대상 Boot 3.5 계열은 3.5.16, Spring Framework 6.2 계열은 6.2.19까지 공개된 것을 확인했다.
+
+| 대상 | Advisory | 현재 노출 판단 |
+| --- | --- | --- |
+| `spring-webmvc` 6.2.19 | GHSA-j9f9-w8pj-32f8, GHSA-pc63-qcmh-9cmg | 기존 예외(#409)를 유지한다. 공개 수정 버전은 7.0.9이며 #426에서 노출을 재평가하지 않았다. |
+| `spring-boot-actuator-autoconfigure`, `spring-boot-autoconfigure` 3.5.16 | GHSA-qrf8-rpgm-gx6r | `PathRequest`는 사용하지 않는다. 두 `EndpointRequest` 체인은 `health`와 observability 프로필의 `prometheus`에만 적용된다. 저장소 설정상 후행 슬래시가 붙은 관리 요청이 두 matcher 모두에 매칭되지 않으면 다른 API·운영자·문서 체인에도 속하지 않아 마지막 `fallbackSecurityFilterChain`의 `denyAll`이 처리한다. |
+| `spring-web` 6.2.19 | GHSA-53cv-4frm-9p27 | Servlet MVC와 내장 Tomcat을 사용한다. `runtimeClasspath`에 Spring WebFlux와 Jetty가 없어, Jetty reactive adapter가 응답 쿠키의 SameSite를 누락하는 경로는 사용하지 않는다. |
+
+#426의 노출 판단은 저장소 코드·설정과 해석된 의존성에 한정하며, 배포 환경의 외부 설정
+오버라이드는 확인하지 않았다. Spring Boot 4 이전은 별도 작업이다. 예외 등록은 취약점
+수정이나 추가 완화책 적용을 의미하지 않으며, 위험 수용은 PR에서 사람이 검토한다.
 
 ## 증거와 운영
 
