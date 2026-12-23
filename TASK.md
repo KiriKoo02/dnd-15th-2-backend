@@ -1,39 +1,42 @@
-# GitHub Issue #435 Task Contract
+# GitHub Issue #429 Task Contract
 
-> Generated at: `2026-12-23T22:01:55+09:00`
+> Generated at: `2026-12-23T13:51:06+09:00`
 >
 > 이 파일은 현재 작업 브랜치의 계약이다. 저장소 전역 정책은 `AGENTS.md`를
 > 따른다.
 
 ## Work gate
 
-- Title: `위치정보 이용·제공사실 확인자료 자동 기록`
-- GitHub Issue: `#435`
-- Branch: `feat/gh-435-location-usage-record`
-- Base branch: `main` (`origin/main` `7cae3f99`)
-- Project: Qello Backend Roadmap #141 · P1 · In Progress · Feature · Sprint 미지정
-- 이슈·착수 승인: 2026-12-23 Byuntil. 시작 요청에 적힌 번호는 `#434`였으나 이미 병합된 PR이라 #435로 진행한다.
-- 테스트 계획 승인 상태: `APPROVED` — `TEST-PLAN-GH-435-LOCATION-USAGE-RECORD` 개정 1의 추천안, Byuntil 발언 `"둘 다 승인"` (2026-12-23T22:57:16+09:00). 계획 §5의 파일만 수정한다. `DevProfileBootIntegrationTest.java`는 Byuntil 발언 `"시험 파일 추가 승인"` (2026-12-23T23:07:24+09:00)으로 §5에 추가했다.
-- 커밋·PR·병합 승인: 구현과 독립 검증 결과를 보고한 뒤 Byuntil 발언 `"#435 병합까지 승인"` (2026-12-23T23:38:14+09:00). 병합하면 dev에 자동 배포되고 V42가 적용된다.
-- 미결정: `제공받는 자`에 기록할 값. Byuntil이 비워 두기로 했다(2026-12-23). 값을 추측해 넣지 않는다.
+- Title: `test-server access token 서명 키·FCM 발송 계정 키·DB 비밀번호 교체`
+- GitHub Issue: `#429`
+- Branch: `infra/gh-429-secret-rotation`
+- Base branch: `main` (`origin/main` `7cae3f99`, #428 병합 커밋)
+- Project: Qello Backend Roadmap #141 · P0 · In Progress · Infrastructure · Sprint 미지정
+- 이슈 생성 승인: 2026-12-23 Byuntil. 설계 착수 승인: 2026-12-23T13:51:35+09:00 Byuntil
+- DESIGN-ID: `D-12` · Terraform · 설계 상태는 A(서명 키·FCM 키) `APPROVED_FOR_BUILD`(Byuntil, 2026-12-23T15:58:12+09:00), B(DB 비밀번호) `DRAFT`. B는 별도 승인 전 구현하지 않는다.
+- 테스트 계획 승인 상태: A `APPROVED` — `TEST-PLAN-GH-429-AUTH-FCM-ROTATION`, Byuntil 발언 `"#429 테스트 계획 승인"` (2026-12-23T16:07:11+09:00). #428 적용·배포·인수를 2026-12-23에 마쳐 A 구현을 시작한다.
+- 커밋·PR 생성 승인: A 구현과 독립 검증 결과를 보고한 뒤 Byuntil 발언 `"둘 다 승인"` (2026-12-23T22:58:00+09:00). plan·적용·배포는 포함하지 않는다.
+- 교체 사유와 실제 값은 저장소·이슈·PR에 적지 않는다.
 
 ## Objective
 
-위치정보를 이용하거나 제공한 사실을 확인자료로 자동 기록하고 6개월 이상 보존한다.
+test-server의 앱 access token 서명 키, dev FCM 발송 서비스 계정 키, DB 비밀번호를 새 값으로 바꾸고 옛 값을 쓸 수 없게 한다.
 
 ## Scope
 
-- 확인자료 테이블을 Flyway 마이그레이션으로 추가한다. 이용자 식별값, 취득경로, 제공 서비스, 제공받는 자, 이용 일시를 저장한다.
-- 위치 갱신으로 좌표를 받을 때 기록한다. 미리보기 요청자, 신규 발송의 발신자, 매칭으로 확정된 수신자도 한 행씩 기록한다. 선정되지 않은 비교 대상은 기록하지 않는다.
-- 기록은 추가만 하고 앱에 수정 경로를 두지 않는다. 계정을 삭제해도 보관 기간 동안 남긴다.
-- 보관 기간이 지난 행을 자동으로 파기한다.
-- 확인자료를 저장하지 못하면 위치정보 처리도 성공하지 않게 한다.
+- A: `auth_token_secret`, `push_fcm_credential_json`의 `value_wo_version` 상향과 새 값 적용 절차
+- B(별도 승인 전 구현 금지): `db_password` 교체 절차
+- 새 값의 `infrastructure-apply` Environment secret 등록과 저장소 수준 secret 제거 순서
+- B: PostgreSQL 역할 비밀번호 변경과 배포의 순서, 실패 때 복구 방법
+- 옛 값이 든 보관 세트로의 rollback 제한
+- 필요한 runtime·테스트·README 변경(설계에서 확정)
 
 ## Explicit exclusions
 
-- 본인의 이용·제공사실 열람과 통보 기능, 운영자 조회 화면과 공개 조회 API
-- 운영자 접근 기록(#375)과 좌표 파기 정책 변경
-- 확인자료와 로그에 좌표, 이름, 전화번호를 남기지 않는다.
+- 좌표 key, push token 암호화 key와 fingerprint key(#430)
+- 운영자 시드 비밀과 OTP 암호화 key(#428)
+- 운영(prod) 환경
+- 실제 비밀값 생성·등록·조회, Firebase 콘솔과 DB 작업. 사람이 직접 한다.
 - 인프라 apply, 배포, 프로덕션 변경은 별도 승인 없이는 실행하지 않는다.
 - Secret, 계정 식별자, 토큰, `.env` 값은 기록하지 않는다.
 
@@ -42,8 +45,9 @@
 | Area | Owner | Required review |
 | --- | --- | --- |
 | 작업 계약, 검토 | 오케스트레이터(Claude 세션) | 사람 승인 |
-| 테스트 계획 | 계획 터미널 `omo-435-plan` | 사람의 계획 승인 |
-| 구현·테스트 | 구현 터미널 `omo-435-impl` | 독립 검증, PR 승인 |
+| 설계 보고서 | 설계 터미널 `omo-429-plan` | 사람의 설계 승인 |
+| 구현·테스트 | 구현 터미널 `omo-429-impl` | 독립 검증, PR 승인 |
+| 비밀값 발급, plan·적용·배포, DB·Firebase 작업 | Byuntil | 작성자가 아닌 PR 승인, Environment 승인 |
 
 ## Existing user-owned changes
 
@@ -55,14 +59,15 @@
 ./harness check
 ./harness pr-ready --project-tests
 npm run hooks:validate
+terraform fmt -check -recursive
+terraform init -backend=false
+terraform validate
 git diff --check
 ```
 
 ## Completion criteria
 
-- 좌표를 받은 요청마다 확인자료가 기록되고, 거부된 요청은 기록되지 않는다(통합 테스트).
-- 확인자료를 저장하지 못하면 위치정보 처리도 성공하지 않는다(통합 테스트).
-- 확인자료와 로그에 좌표가 남지 않는다(통합 테스트).
-- 계정이 삭제돼도 보관 기간 안의 확인자료가 남고, 기간이 지난 행만 파기한다(통합 테스트).
-- 개발 서버에서 실제 기록을 조회할 수 있다.
-- Validation 명령이 통과한다.
+- 설계 상태가 `APPROVED_FOR_BUILD`이고 사람의 승인 증거가 있다.
+- 사람이 실행한 plan이 대상 SSM 파라미터의 제자리 갱신만 포함한다.
+- 배포 뒤 옛 access token이 거절되고 재로그인이 된다. push 발송이 성공하고 옛 FCM 키가 폐기됐다. 옛 DB 비밀번호로 접속할 수 없다.
+- 결과는 성공 여부와 날짜만 기록한다.
