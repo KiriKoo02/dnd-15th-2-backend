@@ -47,6 +47,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-INT-001 through INT-008, INT-011 (added 2026-12-04T04:05:29+0900)
  * Source scenario: TEST-PLAN-GH-424-CLOSE-PLAINTEXT-8080-INT-001 through INT-006 (added 2026-12-23T01:04:31+09:00)
  * Source scenario: TEST-PLAN-GH-428-OPERATOR-SEED-ACTIVATION-INT-001 through INT-003
+ * D-12 A scenarios added at: 2026-12-23T13:01:42Z
+ * Source scenario: TEST-PLAN-GH-429-AUTH-FCM-ROTATION-INT-001 through INT-008
  * </pre>
  */
 class PushSecretDeploymentIntegrationTest {
@@ -108,10 +110,14 @@ class PushSecretDeploymentIntegrationTest {
 			image_b = repository_url + ":" + "b" * 40
 			image_c = repository_url + ":" + "c" * 40
 			image_d = repository_url + ":" + "d" * 40
+			signing_key = "QELLO_AUTH_ACCESS_TOKEN_SECRET"
+			signing_suffix = "auth-token-secret"
+			signing_old = "FIXTURE_LEAK_429_AUTH_OLD_" + "가" * 8
+			fcm_old_marker = "FIXTURE_LEAK_429_FCM_OLD"
 			base_env = ("APP_IMAGE='" + image_a + "'\\nSPRING_PROFILES_ACTIVE=test\\n"
 			            "QELLO_DB_NAME=qello\\nQELLO_DB_USERNAME=qello\\n"
 			            "QELLO_DB_PASSWORD=fixture-db\\nQELLO_MEDIA_BUCKET=fixture-bucket\\n"
-			            "QELLO_AUTH_ACCESS_TOKEN_SECRET=fixture-auth\\n"
+			            + signing_key + "=" + signing_old + "\\n"
 			            "OTHER='first\\nQELLO_NOTIFICATION_PUSH_TOKEN_CURRENT_KEY_ID=inside-other\\nlast'\\n")
 
 			# 이 프로세스의 권한/clock/rename만 대체하고 실제 배포·파일·Compose 코드는 유지한다.
@@ -125,6 +131,9 @@ class PushSecretDeploymentIntegrationTest {
 			exec(compile(tree, "<actual-host-definitions>", "exec"), scope)
 			scope["ROOT"] = root
 			scope["STATE"] = root / ".runtime"
+			# 함수 정의 시 캡처된 기본 TLS 경로도 sandbox에 맞춘다.
+			for function in ("compose", "effective"):
+			    scope[function].__defaults__ = (root,)
 			# 실제 호스트의 데이터 EBS(/data) 대신 sandbox 안의 같은 구조를 쓴다(#394 Caddy 저장소).
 			scope["CADDY_DATA"] = root / "data" / "caddy"
 			scope["CLEAN_ENV"].update({
@@ -152,8 +161,23 @@ class PushSecretDeploymentIntegrationTest {
 			    if operation in failures:
 			        failures.remove(operation)
 			        raise OSError("injected rename failure")
-			    return real_replace(source, destination)
+			    real_replace(source, destination)
+			    if operation == control.get("crash_after_rename"):
+			        os._exit(91)
 			os.replace = replace
+			real_unlink = Path.unlink
+			def unlink(path, *args, **kwargs):
+			    if path.parent == scope["STATE"] and path.name in ("previous.json", "pending.json"):
+			        with (root / "effects.jsonl").open("a") as stream:
+			            stream.write(json.dumps(["unlink", path.name]) + chr(10))
+			        if path.name == control.get("unlink_failure"):
+			            raise OSError("injected unlink failure")
+			        real_unlink(path, *args, **kwargs)
+			        if path.name == control.get("crash_after_unlink"):
+			            os._exit(91)
+			    else:
+			        real_unlink(path, *args, **kwargs)
+			Path.unlink = unlink
 			exec(compile(ast.Module(body=[call], type_ignores=[]), "<actual-host-entrypoint>", "exec"), scope)
 			'''
 
@@ -300,6 +324,14 @@ class PushSecretDeploymentIntegrationTest {
 			            containers["caddy"] = {"id": "caddy-" + str(containers["serial"]), "fingerprint": fingerprint}
 			            containers_path.write_text(json.dumps(containers))
 			        sys.exit(0)
+			    if "up" in args and args[-1] == "app" and control.get("track_app"):
+			        config = subprocess.run(
+			            [*json.loads(os.environ["QELLO_FIXTURE_COMPOSE_COMMAND"]),
+			             *args[1:args.index("up")], "config", "--format", "json"],
+			            capture_output=True, timeout=20, check=True)
+			        app = json.loads(config.stdout.decode().replace("$$", "$"))["services"]["app"]
+			        (root / "app-fingerprint").write_text(
+			            hashlib.sha256(json.dumps(app, sort_keys=True).encode()).hexdigest())
 			    assert "pull" in args or "up" in args, args
 			    sys.exit(0)
 			if tool == "curl":
@@ -346,15 +378,22 @@ class PushSecretDeploymentIntegrationTest {
 			        interpreter.write_text("#!" + sys.executable + "\\n" + textwrap.dedent(workflow_runner))
 			        interpreter.chmod(0o700)
 			        compose = template.split("<<'COMPOSEEOF'\\n", 1)[1].split("\\nCOMPOSEEOF", 1)[0]
-			        (self.root / "compose.yaml").write_text(
-			            compose.replace("$${", "${").replace("${app_port}", "8080"))
+			        compose = compose.replace("$${", "${").replace("${app_port}", "8080")
 			        if existing:
-			            (self.root / ".env").write_text(base_env)
+			            # 기존 롤백 시험의 초기 호스트는 별도 override 없이도 같은 FCM 값을 쓰는 픽스처다.
+			            # #429의 실제 Compose 전달 경로는 boot_source로 렌더한 베이스에서 별도로 시험한다.
+			            fcm_key = keys[4]
+			            compose = compose.replace("      " + signing_key + ":",
+			                                      "      " + fcm_key + ": ${" + fcm_key + "}\\n      " + signing_key + ":")
+			            fcm = json.dumps(json.loads(self.values[fcm_key]), ensure_ascii=False, separators=(",", ":"))
+			            (self.root / ".env").write_text(base_env + fcm_key + "=" + namespace["dotenv"](fcm) + "\\n")
+			        (self.root / "compose.yaml").write_text(compose)
 			        self.env = {
 			            "PATH": str(self.bin) + os.pathsep + os.environ["PATH"], "HOME": str(self.root),
 			            "QELLO_SANDBOX": str(self.root),
 			            "QELLO_FIXTURE_COMPOSE_COMMAND": json.dumps(compose_command),
 			            "APP_IMAGE": "fixture.invalid/polluted:parent",
+			            signing_key: "polluted-parent",
 			            **{key: "polluted-parent" for key in keys},
 			            coordinate_id: "FIXTURE_COORDINATE_PARENT_ID",
 			            coordinate_key: base64.b64encode(bytes(range(192, 224))).decode(),
@@ -362,10 +401,11 @@ class PushSecretDeploymentIntegrationTest {
 			            "QELLO_AUTH_OPERATOR_SEED_ENABLED": "false",
 			        }
 
-			    def secrets(self, label):
+			    def secrets(self, label, credential_id="initial"):
 			        credential = {
 			            "type": "service_account", "project_id": "fixture-project",
-			            "private_key_id": label, "private_key": sentinel + "\\nPEM$\\\\'\\\"\\nEND\\n",
+			            "private_key_id": credential_id,
+			            "private_key": sentinel + "\\nPEM$\\\\'\\\"\\nEND\\n" + fcm_old_marker,
 			            "client_email": "fixture@example.invalid", "token_uri": "https://example.invalid/token",
 			        }
 			        self.values = dict(zip(keys, [
@@ -389,8 +429,10 @@ class PushSecretDeploymentIntegrationTest {
 			        self.control["parameters"].update(zip(operator_suffixes, (self.values[key] for key in operator_keys)))
 			        self.secret_sentinels.extend(self.values[operator_keys[index]] for index in (1, 3, 4))
 			        self.control["secret_sentinels"] = self.secret_sentinels
+			        self.values[signing_key] = signing_old
+			        self.secret_sentinels.extend([signing_old, fcm_old_marker])
 			        self.control["parameters"].update({
-			            "db-password": "fixture-db", "auth-token": "fixture-auth",
+			            "db-password": "fixture-db", signing_suffix: signing_old,
 			            "tls-domain": self.domain,
 			        })
 			        self.save()
@@ -507,6 +549,7 @@ class PushSecretDeploymentIntegrationTest {
 
 			    def assert_push(self):
 			        actual = self.effective()["services"]["app"]["environment"]
+			        assert actual[signing_key] == self.values[signing_key], "signing key mismatch"
 			        for key in keys[:4]:
 			            assert actual[key] == self.values[key], key
 			        assert json.loads(actual[keys[4]]) == json.loads(self.values[keys[4]])
@@ -537,7 +580,7 @@ class PushSecretDeploymentIntegrationTest {
 			        "ecr_repository_name": "app", "app_image_tag": "b" * 40, "app_port": 8080,
 			        "media_bucket_name": "fixture-bucket", "spring_profiles_active": "test",
 			        "compose_version": "v2.29.7", "db_password_parameter_name": "/fixture/db-password",
-			        "auth_token_secret_parameter_name": "/fixture/auth-token",
+			        "auth_token_secret_parameter_name": "/fixture/auth-token-secret",
 			        "coordinate_current_key_id_parameter_name": "/fixture/coordinate-current-key-id",
 			        "coordinate_current_key_parameter_name": "/fixture/coordinate-current-key",
 			        "tls_domain_parameter_name": "/fixture/tls-domain",
@@ -740,7 +783,7 @@ class PushSecretDeploymentIntegrationTest {
 				    "/fixture/coordinate-current-key", "/fixture/operator-otp-current-key-id",
 				    "/fixture/operator-otp-current-key", "/fixture/operator-seed-login-id",
 				    "/fixture/operator-seed-password", "/fixture/operator-seed-totp-secret",
-				    "/fixture/tls-domain",
+				    "/fixture/tls-domain", "/fixture/auth-token-secret",
 				])
 				assert not list((host.root / ".runtime").glob("stage-*"))
 				assert not (host.root / ".runtime/pending.json").exists()
@@ -978,7 +1021,7 @@ class PushSecretDeploymentIntegrationTest {
 				existing.assert_push()
 				boot_environment = boot.effective()["services"]["app"]["environment"]
 				host_environment = existing.effective()["services"]["app"]["environment"]
-				compared = (*keys, coordinate_id, coordinate_key, *operator_keys, *seed_constants)
+				compared = (signing_key, *keys, coordinate_id, coordinate_key, *operator_keys, *seed_constants)
 				assert {key: boot_environment[key] for key in compared} == {
 				    key: host_environment[key] for key in compared}
 				assert {key: boot_environment[key] for key in seed_constants} == seed_constants
@@ -1119,7 +1162,7 @@ class PushSecretDeploymentIntegrationTest {
 				host.control["parameters"][suffixes[1]] = "invalid-base64"
 				failure(host.deploy(), "secrets")
 				assert host.pair() == before
-				host.secrets("round-trip")
+				host.secrets("round-trip", credential_id="round-trip")
 				success(host.deploy())
 				host.assert_push()
 				actual = host.effective()["services"]["app"]
@@ -1205,25 +1248,311 @@ class PushSecretDeploymentIntegrationTest {
 	@Test
 	@DisplayName("INT008: 실제 Terraform gzip 부팅 payload와 workflow 호스트 payload가 동일 런타임을 전달한다")
 	void terraformGzipAndBothDeliveryPaths() throws Exception {
-		run("""
-				boot = Sandbox("rendered-boot", existing=False)
-				existing = Sandbox("delivered-host")
-				source, compressed = boot_source(boot)
-				assert len(compressed) <= 16384
-				assert sentinel.encode() not in gzip.decompress(compressed)
-				success(boot.host(source))
-				success(existing.workflow())
-				command = json.loads((existing.root / "payload.json").read_text())["commands"][0]
-				delivered = command.split("<<'PY_HOST'\\n", 1)[1].rsplit("PY_HOST", 1)[0]
-				tree = ast.parse(delivered)
-				tree.body.pop()
-				assert ast.dump(tree) == ast.dump(ast.parse(runtime))
-				boot.assert_push()
-				existing.assert_push()
-				boot_effects = [event for event in boot.events() if event[0] == "docker" and "up" in event]
-				assert [event[event.index("up"):] for event in boot_effects] == [
-				    ["up", "-d", "--wait", "db"], ["up", "-d", "--no-deps", "--force-recreate", "app"],
-				    ["up", "-d", "--no-deps", "caddy"]]
+		run(ROTATION
+				+ """
+						boot = Sandbox("rendered-boot", existing=False)
+						existing = Sandbox("delivered-host", existing=False)
+						existing_source, _ = boot_source(existing)
+						success(existing.host(existing_source))
+						old_config = existing.effective(tls=True)
+						old_tls = existing.tls_files()
+						event_offset = len(existing.events())
+						for host in (boot, existing):
+						    set_rotation(host)
+						source, compressed = boot_source(boot)
+						assert len(compressed) <= 16384
+						assert sentinel.encode() not in gzip.decompress(compressed)
+						success(boot.host(source))
+						success(existing.workflow())
+						command = json.loads((existing.root / "payload.json").read_text())["commands"][0]
+						delivered = command.split("<<'PY_HOST'\\n", 1)[1].rsplit("PY_HOST", 1)[0]
+						tree = ast.parse(delivered)
+						tree.body.pop()
+						assert ast.dump(tree) == ast.dump(ast.parse(runtime))
+						boot.assert_push()
+						existing.assert_push()
+						boot_effects = [event for event in boot.events() if event[0] == "docker" and "up" in event]
+						assert [event[event.index("up"):] for event in boot_effects] == [
+						    ["up", "-d", "--wait", "db"], ["up", "-d", "--no-deps", "--force-recreate", "app"],
+						    ["up", "-d", "--no-deps", "caddy"]]
+						assert boot.effective()["services"]["app"] == existing.effective()["services"]["app"]
+						assert_rotation(existing, old_config, image_b)
+						assert existing.tls_files() == old_tls
+						boot_reads = parameter_reads(boot.events())
+						assert set(boot_reads) - {"/fixture/db-password"} == set(parameter_reads(existing.events()[event_offset:]))
+						assert boot_reads.count("/fixture/auth-token-secret") == 1
+						assert parameter_reads(existing.events()[event_offset:]).count("/fixture/auth-token-secret") == 1
+						assert not any(event == ["up", "-d", "--wait", "db"] for event in existing.docker_tail("up")[3:])
+						for host in (boot, existing):
+						    for name in (".env", "compose.push.yaml", ".runtime/lock"):
+						        assert stat.S_IMODE((host.root / name).stat().st_mode) == 0o600
+						""");
+	}
+
+	private static final String ROTATION = """
+			signing_new = "FIXTURE_LEAK_429_AUTH_NEW_" + "나" * 8
+			fcm_new_marker = "FIXTURE_LEAK_429_FCM_NEW"
+			rotation_keys = (signing_key, keys[4])
+			app_start = ["up", "-d", "--no-deps", "--force-recreate", "app"]
+			def parameter_reads(events):
+			    return [event[event.index("--name") + 1] for event in events if "get-parameter" in event]
+
+			def set_rotation(host, sign=True, fcm=True):
+			    if sign:
+			        host.values[signing_key] = signing_new
+			        host.control["parameters"][signing_suffix] = signing_new
+			    if fcm:
+			        credential = json.loads(host.values[keys[4]])
+			        credential.update(private_key_id="fixture-429-new",
+			                          private_key=credential["private_key"].replace(fcm_old_marker, fcm_new_marker))
+			        host.values[keys[4]] = json.dumps(credential, indent=2)
+			        host.control["parameters"][suffixes[4]] = host.values[keys[4]]
+			    host.secret_sentinels.extend([signing_new, fcm_new_marker])
+			    host.save()
+
+			def slots(host):
+			    return tuple(host.root / ".runtime" / name for name in ("previous.json", "pending.json"))
+
+			def prepared_rotation(name):
+			    host = Sandbox(name, existing=False)
+			    host.control["track_app"] = True
+			    source, _ = boot_source(host)
+			    success(host.host(source))
+			    # 같은 SHA를 쓰되 OTP 등 비-A 값만 바꿔 pending 우선 검증에 필요한 다른 previous를 만든다.
+			    host.secrets("established")
+			    success(host.deploy(image_b))
+			    assert host.backup() != host.pair(), "setup did not create independent previous"
+			    return host
+
+			def assert_rotation(host, original, image):
+			    observed = host.effective(tls=True)
+			    app = observed["services"]["app"]
+			    old_app = original["services"]["app"]["environment"]
+			    expected_fcm = json.dumps(json.loads(host.values[keys[4]]), ensure_ascii=False, separators=(",", ":"))
+			    expected = {**old_app, signing_key: host.values[signing_key], keys[4]: expected_fcm}
+			    assert app["image"] == image and app["environment"] == expected, "wrong effective app or image"
+			    assert observed["services"]["db"] == original["services"]["db"], "DB configuration changed"
+
+			def running_app(host):
+			    return (host.root / "app-fingerprint").read_text()
+
+			def assert_running_pair(host):
+			    app = host.effective(tls=True)["services"]["app"]
+			    expected = hashlib.sha256(json.dumps(app, sort_keys=True).encode()).hexdigest()
+			    assert running_app(host) == expected, "running app does not match published pair"
+
+			def recover_rotation(host, original, config):
+			    previous, pending = slots(host)
+			    assert json.loads(pending.read_text()) == original, "wrong pending pair"
+			    backup = previous.read_bytes() if previous.exists() else None
+			    offset, starts = len(host.events()), len(host.docker_tail("up"))
+			    host.control["aws_failure"] = True
+			    success(host.deploy(image_b, rollback=True))
+			    assert not parameter_reads(host.events()[offset:]), "recovery queried SSM"
+			    assert host.pair() == original and host.effective(tls=True) == config, "wrong recovered pair"
+			    assert host.docker_tail("up")[starts:] == [app_start, ["up", "-d", "--no-deps", "caddy"]]
+			    assert_running_pair(host)
+			    assert not pending.exists()
+			    assert (previous.read_bytes() if previous.exists() else None) == backup
+			    host.safe_files()
+			""";
+
+	@Test
+	@DisplayName("GH429-INT002: 서명 키와 FCM 자격 증명 중 하나라도 바뀌면 health 후 보관 세트를 제거한다")
+	void rotationClearsBothSlotsAfterHealth() throws Exception {
+		run(ROTATION + """
+				for sign, fcm in ((True, False), (False, True), (True, True), (False, False)):
+				    host = prepared_rotation("rotation-" + str(sign) + "-" + str(fcm))
+				    previous, pending = slots(host)
+				    before, old_config = host.pair(), host.effective(tls=True)
+				    offset = len(host.events())
+				    set_rotation(host, sign, fcm)
+				    success(host.deploy(image_c))
+				    assert_rotation(host, old_config, image_c)
+				    assert_running_pair(host)
+				    assert not pending.exists()
+				    events = host.events()[offset:]
+				    ordered = [event[1] if event[0] == "unlink" else "health" for event in events
+				               if event[0] == "unlink" or (event[0] == "curl" and "--resolve" not in event)]
+				    if sign or fcm:
+				        assert not previous.exists()
+				        assert ordered == ["health", "previous.json", "pending.json"], ordered
+				    else:
+				        assert host.backup() == before
+				        inode, pair = previous.stat().st_ino, host.pair()
+				        success(host.deploy(image_c))
+				        assert host.pair() == pair and host.backup() == before and previous.stat().st_ino == inode
+				""");
+	}
+
+	@Test
+	@DisplayName("GH429-INT003: 조회·검증·pull 실패는 게시나 실행 앱 재생성 전에 멈춘다")
+	void rotationPrepublishFailuresKeepPublishedState() throws Exception {
+		run(ROTATION + """
+				for index, (controls, stage) in enumerate((
+				        ({"parameter_errors": {signing_suffix: "AccessDenied"}}, "secrets"),
+				        ({"responses": {signing_suffix: {"Parameter": {"Value": "too-short"}}}}, "secrets"),
+				        ({"docker_failure": "pull"}, "pull"))):
+				    host = prepared_rotation("prepublish-" + str(index))
+				    before, backup, config = host.pair(), host.backup(), host.effective(tls=True)
+				    starts, running = host.docker_tail("up"), running_app(host)
+				    set_rotation(host)
+				    host.control.update(controls)
+				    failure(host.deploy(image_c), stage)
+				    assert host.pair() == before and host.backup() == backup and not slots(host)[1].exists()
+				    assert host.effective(tls=True) == config and running_app(host) == running
+				    assert host.docker_tail("up") == starts
+				    host.safe_files()
+				""");
+	}
+
+	@Test
+	@DisplayName("GH429-INT004: 게시 중단과 start·health 실패는 공란 재시도를 막고 pending의 게시 전 앱을 복구한다")
+	void rotationBeforeHealthRecoversPendingPair() throws Exception {
+		run(ROTATION + """
+				for controls, stage in (
+				        ({"crash_after_rename": "next/.env"}, "interrupted"),
+				        ({"docker_failure": "up"}, "start"),
+				        ({"health_failure": True}, "health")):
+				    host = prepared_rotation("recovery-" + stage)
+				    original, config = host.pair(), host.effective(tls=True)
+				    before_app, backup = running_app(host), host.backup()
+				    set_rotation(host)
+				    host.control.update(controls)
+				    result = host.deploy(image_c)
+				    if stage == "interrupted":
+				        assert result.returncode == 91 and host.pair() != original, "publish did not stop mid-rename"
+				    else:
+				        failure(result, stage)
+				        assert host.pair() == original
+				    assert (running_app(host) != before_app) == (stage == "health")
+				    assert host.backup() == backup and "runtime complete OK" not in result.stdout
+				    for key in controls:
+				        del host.control[key]
+				    offset, starts = len(host.events()), host.docker_tail("up")
+				    failure(host.deploy(image_c), "recovery")
+				    assert not parameter_reads(host.events()[offset:]) and host.docker_tail("up") == starts
+				    recover_rotation(host, original, config)
+				""");
+	}
+
+	@Test
+	@DisplayName("GH429-INT005: previous·pending 삭제 실패나 삭제 사이 중단은 회전 성공을 반환하지 않는다")
+	void rotationCleanupFailuresKeepPendingRecovery() throws Exception {
+		run(ROTATION + """
+				for control, name in (("unlink_failure", "previous.json"), ("crash_after_unlink", "previous.json"),
+				                      ("unlink_failure", "pending.json")):
+				    host = prepared_rotation(control + "-" + name)
+				    previous, pending = slots(host)
+				    original, config, backup = host.pair(), host.effective(tls=True), previous.read_bytes()
+				    offset = len(host.events())
+				    set_rotation(host)
+				    host.control[control] = name
+				    result = host.deploy(image_c)
+				    if control == "crash_after_unlink":
+				        assert result.returncode == 91, "cleanup was not interrupted"
+				    else:
+				        failure(result, "rotation cleanup")
+				    assert "runtime complete OK" not in result.stdout
+				    events = host.events()[offset:]
+				    ordered = [event[1] if event[0] == "unlink" else "health" for event in events
+				               if event[0] == "unlink" or (event[0] == "curl" and "--resolve" not in event)]
+				    expected = ["health", "previous.json"] + (["pending.json"] if name == "pending.json" else [])
+				    assert ordered == expected, ordered
+				    previous_kept = (control, name) == ("unlink_failure", "previous.json")
+				    assert (previous.read_bytes() if previous.exists() else None) == (backup if previous_kept else None)
+				    assert pending.is_file()
+				    assert_rotation(host, config, image_c)
+				    assert_running_pair(host)
+				    del host.control[control]
+				    recover_rotation(host, original, config)
+				""");
+	}
+
+	@Test
+	@DisplayName("GH429-INT006: 회전 뒤 같은 SHA는 새 구성만 쓰며 구 이미지가 없으면 새 값으로 전진 복구한다")
+	void completedRotationOnlyAllowsNewPair() throws Exception {
+		run(ROTATION + """
+				host = prepared_rotation("forward")
+				before = host.effective(tls=True)
+				set_rotation(host)
+				success(host.deploy(image_b))
+				rotated = host.pair()
+				assert_rotation(host, before, image_b)
+				assert not any(path.exists() for path in slots(host))
+				host.control["aws_failure"] = True
+				offset = len(host.events())
+				success(host.deploy(image_b, rollback=True))
+				assert host.pair() == rotated
+				assert_running_pair(host)
+				assert not any(path.exists() for path in slots(host))
+				starts = host.docker_tail("up")
+				failure(host.deploy(image_a, rollback=True), "secrets")
+				assert not parameter_reads(host.events()[offset:])
+				assert host.docker_tail("up") == starts and host.pair() == rotated
+				host.control["aws_failure"] = False
+				success(host.deploy(image_b))
+				assert host.pair() == rotated and not any(path.exists() for path in slots(host))
+				success(host.deploy(image_d))
+				assert_rotation(host, before, image_d)
+				assert_running_pair(host)
+				assert host.backup() == rotated
+				assert all(marker not in slots(host)[0].read_text() for marker in (signing_old, fcm_old_marker))
+				""");
+	}
+
+	@Test
+	@DisplayName("GH429-INT007: TLS만 실패하면 새 앱을 유지하고, runtime 잠금 경합은 게시 전에 거절한다")
+	void rotationTlsFailureAndLockContention() throws Exception {
+		run(ROTATION + """
+				host = prepared_rotation("rotation-tls")
+				before = host.effective(tls=True)
+				set_rotation(host)
+				host.plan_probes(default="fail")
+				result = host.deploy(image_c)
+				failure(result, "tls")
+				assert "runtime complete OK" not in result.stdout and not any(path.exists() for path in slots(host))
+				assert_rotation(host, before, image_c)
+				assert_running_pair(host)
+				rotated = host.pair()
+				host.plan_probes()
+				success(host.deploy(image_c))
+				assert host.pair() == rotated and not any(path.exists() for path in slots(host))
+
+				locked = prepared_rotation("rotation-lock")
+				old_pair, old_backup, old_config = locked.pair(), locked.backup(), locked.effective(tls=True)
+				events = locked.events()
+				set_rotation(locked)
+				with (locked.root / ".runtime/lock").open("a") as lock:
+				    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+				    failure(locked.deploy(image_c), "prepare")
+				    assert locked.events() == events and locked.pair() == old_pair and locked.backup() == old_backup
+				    assert not slots(locked)[1].exists()
+				success(locked.deploy(image_c))
+				assert_rotation(locked, old_config, image_c)
+				assert_running_pair(locked)
+				assert not any(path.exists() for path in slots(locked))
+				""");
+	}
+
+	@Test
+	@DisplayName("GH429-INT008: 정상·실패·비상 복구의 진단과 전달 payload에 구·신 값이 남지 않는다")
+	void rotationInputsDoNotLeakAcrossDeliveryAndRecovery() throws Exception {
+		run(ROTATION + """
+				host = prepared_rotation("redacted-rotation")
+				set_rotation(host)
+				_, compressed = boot_source(host)
+				markers = (signing_old, signing_new, fcm_old_marker, fcm_new_marker)
+				assert all(marker.encode() not in gzip.decompress(compressed) for marker in markers), "boot leak"
+				host.control["health_failure"] = True
+				result = host.workflow(image_c)
+				assert result.returncode == 1 and "runtime health FAILED" in (host.root / "remote-output").read_text()
+				host.control["health_failure"] = False
+				saved_reads = parameter_reads(host.events())
+				success(host.workflow(image_b, inputs={"REQUESTED_IMAGE_SHA": "b" * 40}))
+				assert parameter_reads(host.events()) == saved_reads
+				success(host.workflow(image_c))
+				assert not any(path.exists() for path in slots(host))
 				""");
 	}
 

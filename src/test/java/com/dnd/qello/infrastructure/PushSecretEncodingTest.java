@@ -48,6 +48,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-UNIT-003 (added 2026-12-04T03:59:02+09:00)
  * Source scenario: TEST-PLAN-GH-424-CLOSE-PLAINTEXT-8080-UNIT-002 (added 2026-12-23T01:04:31+09:00)
  * Source scenario: TEST-PLAN-GH-428-OPERATOR-SEED-ACTIVATION-UNIT-001 through UNIT-002
+ * D-12 A scenarios added at: 2026-12-23T13:01:42Z
+ * Source scenario: TEST-PLAN-GH-429-AUTH-FCM-ROTATION-UNIT-001
+ * Source scenario: TEST-PLAN-GH-429-AUTH-FCM-ROTATION-UNIT-002
  * </pre>
  */
 class PushSecretEncodingTest {
@@ -158,6 +161,43 @@ class PushSecretEncodingTest {
 				assignments = runtime["update_env"](base_env, values).splitlines()
 				assert len([line for line in assignments if line.startswith(keys[4] + "=")]) == 1
 				assert len(assignments) == len(base_env.splitlines()) + 5
+				""");
+	}
+
+	@Test
+	@DisplayName("GH429-UNIT001: 서명 키는 UTF-8 32바이트 이상을 원형 보존하고 누락·빈 값은 노출 없이 거부한다")
+	void signingKeyUtf8Boundary() throws Exception {
+		run(OPERATOR + """
+				key = "QELLO_AUTH_ACCESS_TOKEN_SECRET"
+				prefix = "FIXTURE-AUTH$'" + HANGUL
+				for size in (31, 32, 33):
+				    original = prefix + "a" * (size - len(prefix.encode("utf-8")) - 1) + " "
+				    assert len(original.encode("utf-8")) == size
+				    candidate = {key: original}
+				    check("validate_auth", candidate, str(size), size >= 32)
+				    assert candidate[key] == original, "validation changed signing input"
+				for candidate in ({}, {key: ""}, {key: " " * 32}, {key: "a" * 32 + chr(0)}):
+				    check("validate_auth", candidate, "unusable signing key", False)
+				""");
+	}
+
+	@Test
+	@DisplayName("GH429-UNIT002: FCM JSON round-trip과 등록 전 4 KiB 승인 경계는 서로 독립이다")
+	void credentialRoundTripAndRegistrationBoundary() throws Exception {
+		run(OPERATOR + """
+				field = keys[4]
+				special = {**credential, "private_key": "FIXTURE_FCM_429_" + HANGUL + credential["private_key"]}
+				compact_input = json.dumps(special, ensure_ascii=False)
+				for size, approved in ((4096, True), (4097, False)):
+				    raw = compact_input + " " * (size - len(compact_input.encode("utf-8")))
+				    candidate = {**values, field: raw}
+				    check("validate_push", candidate, str(size), True)
+				    assert json.loads(candidate[field]) == special, "credential fields changed"
+				    assert "\\n" not in candidate[field] and len(candidate[field].encode("utf-8")) < 4096
+				    assert len(raw.encode("utf-8")) == size
+				    assert (len(raw.encode("utf-8")) <= 4096) == approved, "wrong registration boundary"
+				for raw in (compact_input[:-1], json.dumps({**special, "project_id": "different"})):
+				    check("validate_push", {**values, field: raw}, "invalid credential", False)
 				""");
 	}
 
@@ -491,6 +531,8 @@ class PushSecretEncodingTest {
 			)
 			# app override에는 SSM 값 뒤에 D-9 시드 상수가 붙는다. constants는 OPERATOR 픽스처의 독립 기대값이다.
 			runtime_keys = parameter_keys + tuple(constants)
+			signing_key = "QELLO_AUTH_ACCESS_TOKEN_SECRET"
+			lookup_keys = parameter_keys + (signing_key,)
 			suffixes = runtime["PARAMETER_SUFFIXES"]
 			# deploy()가 실제로 만드는 SSM 이름과 .env 후보를 본다. 권한과 소유권 호출만 대체하고
 			# 첫 stage_pair(검증 후보 기록)에서 멈춰 Docker·Compose·게시 단계에 닿지 않는다.
@@ -499,7 +541,7 @@ class PushSecretEncodingTest {
 			os.fchown = lambda *args, **kwargs: None
 			class Stop(Exception):
 			    pass
-			secrets = {**values, **coordinate, **otp, **seed}
+			secrets = {**values, **coordinate, **otp, **seed, signing_key: "fixture-auth-" + "a" * 32}
 			def exercise(settings, store):
 			    sandbox = Path(tempfile.mkdtemp(dir=os.environ["HOME"]))
 			    runtime["ROOT"] = sandbox / "root"
@@ -534,24 +576,25 @@ class PushSecretEncodingTest {
 	void tlsDomainParameterSeparation() throws Exception {
 		String output = runTlsSeparation(
 				"""
-						assert runtime["PARAMETER_KEYS"] == parameter_keys and runtime["RUNTIME_KEYS"] == runtime_keys
+						assert runtime["PARAMETER_KEYS"] == lookup_keys and runtime["RUNTIME_KEYS"] == runtime_keys
 						assert suffixes == (
 						    "push-token-current-key-id", "push-token-current-encryption-key",
 						    "push-token-fingerprint-key", "push-fcm-project-id", "push-fcm-credential-json",
 						    "coordinate-current-key-id", "coordinate-current-key",
 						    "operator-otp-current-key-id", "operator-otp-current-key",
 						    "operator-seed-login-id", "operator-seed-password", "operator-seed-totp-secret",
+						    "auth-token-secret",
 						)
 						assert all("tls" not in name.lower() and "domain" not in name.lower()
 						           for name in runtime_keys + suffixes)
 						assert not set(runtime["TLS_NAMES"]) & {".env", "compose.push.yaml"}
 						prefix = "/fixture/test-server"
 						workflow_store = {prefix + "/tls-domain": domain}
-						workflow_store.update({prefix + "/" + suffix: secrets[key] for key, suffix in zip(parameter_keys, suffixes)})
+						workflow_store.update({prefix + "/" + suffix: secrets[key] for key, suffix in zip(lookup_keys, suffixes)})
 						requested, captured = exercise(
 						    {"region": "fixture-region", "image": "fixture.invalid/app:new", "prefix": prefix}, workflow_store)
 						assert requested == [prefix + "/tls-domain"] + [prefix + "/" + suffix for suffix in suffixes]
-						assert_separated(captured, list(runtime_keys) + ["APP_IMAGE"])
+						assert_separated(captured, list(lookup_keys) + list(constants) + ["APP_IMAGE"])
 						""");
 
 		assertFalse(output.contains(DOMAIN_MARKER), "domain marker leaked to process output");
@@ -564,7 +607,8 @@ class PushSecretEncodingTest {
 				"""
 						parameters = {"QELLO_DB_PASSWORD": "/fixture/boot/db", "QELLO_AUTH_ACCESS_TOKEN_SECRET": "/fixture/boot/auth"}
 						parameters.update({key: "/fixture/boot/" + key.lower() for key in parameter_keys})
-						boot_store = {"/fixture/boot/tls": domain, "/fixture/boot/db": "fixture-db", "/fixture/boot/auth": "fixture-auth"}
+						boot_store = {"/fixture/boot/tls": domain, "/fixture/boot/db": "fixture-db",
+						              "/fixture/boot/auth": secrets[signing_key]}
 						boot_store.update({"/fixture/boot/" + key.lower(): secrets[key] for key in parameter_keys})
 						requested, captured = exercise({
 						    "fresh": True, "region": "fixture-region", "image": "fixture.invalid/app:new",
