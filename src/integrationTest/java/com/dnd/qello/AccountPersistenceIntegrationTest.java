@@ -129,7 +129,8 @@ class AccountPersistenceIntegrationTest extends PostgisContainerIntegrationTestS
 		// + operator_access_log(V34, #375 — 운영자 접근 기록)
 		// + location_consent_history(V36) + terms_consent_history(V40).
 		// V41은 app_version_policy와 notice 두 테이블을 더한다.
-		assertThat(applicationTableCount).isEqualTo(59);
+		// V42는 계정 FK가 없는 location_usage_record 한 테이블을 더한다.
+		assertThat(applicationTableCount).isEqualTo(60);
 	}
 
 	@Test
