@@ -1,57 +1,53 @@
-# GitHub Issue #428 Task Contract
+# GitHub Issue #435 Task Contract
 
-> Generated at: `2026-12-23T03:23:48+09:00`
+> Generated at: `2026-12-23T22:01:55+09:00`
 >
 > 이 파일은 현재 작업 브랜치의 계약이다. 저장소 전역 정책은 `AGENTS.md`를
 > 따른다.
 
 ## Work gate
 
-- Title: `test-server 운영자 시드 활성화와 TOTP secret 재발급(D-9 2단계)`
-- GitHub Issue: `#428`
-- Branch: `infra/gh-428-operator-seed-activation`
-- Base branch: `main`
-- Project: Qello Backend Roadmap #141 · P1 · In Progress · Infrastructure · Sprint 미지정
-- 이슈·범위 승인: 2026-12-23 Byuntil
-- DESIGN-ID: `D-11` · Terraform · 설계 상태 `APPROVED_FOR_BUILD` — `docs/reports/infrastructure/gh-428-D-11.md`, Byuntil 발언 `"D-11 추천안으로 승인"` (2026-12-23T13:22:40+09:00)
-- 상위 설계: D-9(`docs/reports/infrastructure/gh-400-D-9.md`) H-4의 2단계
-- 담당 변경: D-9 H-7의 TOTP 등록 운영자와 후속 이슈 담당을 `@tkv00`에서 `@Byuntil`로 바꾼다(2026-12-23 Byuntil 승인). 새 TOTP secret의 복구본 보관과 분실·노출 때의 DB 재등록 작업도 Byuntil이 맡는다. DB 작업은 실행할 때마다 별도 승인을 받는다.
-- OTP 암호화 key 교체(D-11 개정 1): Byuntil이 `"승인"`으로 범위 추가를 승인했다(2026-12-23T13:41:23+09:00). 새 원본·복구본·SSM은 시드 활성화 배포 전에 사람이 대조한다. 이 key의 복구본 보관 담당은 @tkv00에서 Byuntil로 바꾼다(2026-12-23 Byuntil 결정).
-- 테스트 계획 승인 상태: `APPROVED` — `TEST-PLAN-GH-428-OPERATOR-SEED-ACTIVATION`, Byuntil 발언 `"#428 테스트 계획 승인"` (2026-12-23T13:33:33+09:00). 구현·시험은 별도 터미널의 실행 에이전트, 독립 검증은 오케스트레이터 세션이 맡는다. 계획 §9의 파일 6개와 보고서 2개만 수정한다.
+- Title: `위치정보 이용·제공사실 확인자료 자동 기록`
+- GitHub Issue: `#435`
+- Branch: `feat/gh-435-location-usage-record`
+- Base branch: `main` (`origin/main` `7cae3f99`)
+- Project: Qello Backend Roadmap #141 · P1 · In Progress · Feature · Sprint 미지정
+- 이슈·착수 승인: 2026-12-23 Byuntil. 시작 요청에 적힌 번호는 `#434`였으나 이미 병합된 PR이라 #435로 진행한다.
+- 테스트 계획 승인 상태: `APPROVED` — `TEST-PLAN-GH-435-LOCATION-USAGE-RECORD` 개정 1의 추천안, Byuntil 발언 `"둘 다 승인"` (2026-12-23T22:57:16+09:00). 계획 §5의 파일만 수정한다. `DevProfileBootIntegrationTest.java`는 Byuntil 발언 `"시험 파일 추가 승인"` (2026-12-23T23:07:24+09:00)으로 §5에 추가했다.
+- 커밋·PR·병합 승인: 구현과 독립 검증 결과를 보고한 뒤 Byuntil 발언 `"#435 병합까지 승인"` (2026-12-23T23:38:14+09:00). 병합하면 dev에 자동 배포되고 V42가 적용된다.
+- 미결정: `제공받는 자`에 기록할 값. Byuntil이 비워 두기로 했다(2026-12-23). 값을 추측해 넣지 않는다.
 
 ## Objective
 
-D-9 2단계에 따라 test-server에 운영자 한 명을 시드로 만들고, 재발급한 TOTP secret으로 OTP를 등록할 수 있게 한다.
+위치정보를 이용하거나 제공한 사실을 확인자료로 자동 기록하고 6개월 이상 보존한다.
 
 ## Scope
 
-- `operator_seed_totp_secret_version`의 1 고정 제한 변경과 version 상향
-- 초기 비밀번호 재발급: `operator_seed_password_version`도 같은 방식으로 올린다(D-11 승인으로 범위에 추가)
-- OTP 암호화 key 교체: `operator_otp_current_key_id_version`, `operator_otp_current_key_base64_version`도 1에서 2로 올린다(D-11 개정 1). 등록된 운영자가 0명일 때만 적용한다.
-- 배포 runtime 상수 `QELLO_AUTH_OPERATOR_SEED_ENABLED`를 `true`로 변경
-- TOTP secret 분실·노출 때의 DB 재등록 절차 정의와 합성 값 시험(SEC-D9-04)
-- 배포 fixture 테스트와 `infra/environments/dev/test-server/README.md` 갱신
+- 확인자료 테이블을 Flyway 마이그레이션으로 추가한다. 이용자 식별값, 취득경로, 제공 서비스, 제공받는 자, 이용 일시를 저장한다.
+- 위치 갱신으로 좌표를 받을 때 기록한다. 미리보기 요청자, 신규 발송의 발신자, 매칭으로 확정된 수신자도 한 행씩 기록한다. 선정되지 않은 비교 대상은 기록하지 않는다.
+- 기록은 추가만 하고 앱에 수정 경로를 두지 않는다. 계정을 삭제해도 보관 기간 동안 남긴다.
+- 보관 기간이 지난 행을 자동으로 파기한다.
+- 확인자료를 저장하지 못하면 위치정보 처리도 성공하지 않게 한다.
 
 ## Explicit exclusions
 
-- 3단계 시드 비활성화, 비밀 파라미터 제거(완료 후 14일 이내 별도 이슈)
-- 운영자 등록 뒤의 OTP key 회전과 previous 슬롯, 운영(prod) 환경
-- IAM 권한과 조회 대상 파라미터 확대
-- 실제 비밀값 생성·등록·조회. 사람이 직접 한다.
+- 본인의 이용·제공사실 열람과 통보 기능, 운영자 조회 화면과 공개 조회 API
+- 운영자 접근 기록(#375)과 좌표 파기 정책 변경
+- 확인자료와 로그에 좌표, 이름, 전화번호를 남기지 않는다.
 - 인프라 apply, 배포, 프로덕션 변경은 별도 승인 없이는 실행하지 않는다.
 - Secret, 계정 식별자, 토큰, `.env` 값은 기록하지 않는다.
 
 ## Ownership
 
-| Area | Files | Owner | Required review |
-| --- | --- | --- | --- |
-| 작업 계약 | `TASK.md` | 오케스트레이터(Claude 세션) | 사용자 승인 |
-| 설계 보고서 | `docs/reports/infrastructure/gh-428-D-11.md` | 설계 터미널 `omo-428-plan` | 사용자 설계 승인 |
-| 구현·테스트 파일 | 설계에서 확정 | 설계 승인 뒤 지정 | 독립 리뷰(Claude 세션) + PR 승인 |
+| Area | Owner | Required review |
+| --- | --- | --- |
+| 작업 계약, 검토 | 오케스트레이터(Claude 세션) | 사람 승인 |
+| 테스트 계획 | 계획 터미널 `omo-435-plan` | 사람의 계획 승인 |
+| 구현·테스트 | 구현 터미널 `omo-435-impl` | 독립 검증, PR 승인 |
 
 ## Existing user-owned changes
 
-- 작업 시작 시 `git status --short` 결과: 비어 있음(`origin/main` `469d4611`에서 분기한 새 worktree).
+- 작업 시작 시 `git status --short` 결과: 비어 있음(`origin/main`에서 분기한 새 worktree).
 
 ## Validation
 
@@ -59,17 +55,14 @@ D-9 2단계에 따라 test-server에 운영자 한 명을 시드로 만들고, �
 ./harness check
 ./harness pr-ready --project-tests
 npm run hooks:validate
-terraform fmt -check -recursive
-terraform init -backend=false
-terraform validate
 git diff --check
 ```
 
 ## Completion criteria
 
-- 설계 상태가 `APPROVED_FOR_BUILD`이고 사람의 승인 증거가 있다.
-- IAM 권한과 조회 대상 파라미터가 늘지 않는다.
-- 정적 검사와 배포 fixture 테스트가 통과한다.
-- 사람이 실행한 plan에 인스턴스 교체·삭제가 없다.
-- #427 배포 뒤 보호된 workflow로 적용하고, HTTPS에서 OTP 로그인과 비밀번호 변경에 성공한다.
-- 3단계 이슈를 만들고 기한을 정한다.
+- 좌표를 받은 요청마다 확인자료가 기록되고, 거부된 요청은 기록되지 않는다(통합 테스트).
+- 확인자료를 저장하지 못하면 위치정보 처리도 성공하지 않는다(통합 테스트).
+- 확인자료와 로그에 좌표가 남지 않는다(통합 테스트).
+- 계정이 삭제돼도 보관 기간 안의 확인자료가 남고, 기간이 지난 행만 파기한다(통합 테스트).
+- 개발 서버에서 실제 기록을 조회할 수 있다.
+- Validation 명령이 통과한다.
