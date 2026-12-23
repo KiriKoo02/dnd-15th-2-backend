@@ -2,6 +2,7 @@
  * Created at: 2026-11-24T23:50:07+09:00
  * Source scenario: TEST-PLAN-GH-376-OPERATOR-PASSWORD-POLICY-UNIT-017
  * Source scenario: TEST-PLAN-GH-377-OPERATOR-OTP-UNIT-012 (added 2026-12-04T03:10:25+09:00)
+ * Source scenario: TEST-PLAN-GH-427-OPERATOR-LOGIN-WEB-UNIT-005 (added 2026-12-23T13:26:00+09:00)
  */
 package com.dnd.qello.auth.web;
 
@@ -83,6 +84,24 @@ class OperatorAccessContextTest {
 
 		assertThat(OperatorAccessContext.currentOperatorId()).isNull();
 		assertThat(OperatorAccessContext.isPasswordChangeSession()).isFalse();
+	}
+
+	@Test
+	@DisplayName("UNIT-005: isFullOperatorSession은 ROLE_OPERATOR만 true이고 나머지 권한과 익명은 false다")
+	void fullOperatorSessionMatchesOnlyOperatorRole() {
+		assertThat(OperatorAccessContext.isFullOperatorSession()).isFalse();
+
+		authenticate("42", "ROLE_USER");
+		assertThat(OperatorAccessContext.isFullOperatorSession()).isFalse();
+
+		authenticate("42", "ROLE_OPERATOR_OTP_PENDING");
+		assertThat(OperatorAccessContext.isFullOperatorSession()).isFalse();
+
+		authenticate("42", "ROLE_OPERATOR_PASSWORD_CHANGE");
+		assertThat(OperatorAccessContext.isFullOperatorSession()).isFalse();
+
+		authenticate("42", "ROLE_OPERATOR");
+		assertThat(OperatorAccessContext.isFullOperatorSession()).isTrue();
 	}
 
 	@Test

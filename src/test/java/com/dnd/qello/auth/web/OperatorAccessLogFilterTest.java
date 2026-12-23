@@ -1,6 +1,7 @@
 /*
  * Created at: 2026-11-22T22:12:29+09:00
  * Source scenario: TEST-PLAN-GH-375-OPERATOR-ACCESS-LOG-UNIT-007 through UNIT-013
+ * Source scenario: TEST-PLAN-GH-427-OPERATOR-LOGIN-WEB-UNIT-006 (added 2026-12-23T13:26:00+09:00)
  */
 package com.dnd.qello.auth.web;
 
@@ -173,6 +174,43 @@ class OperatorAccessLogFilterTest {
 			assertThat(entry.request().requestPath()).isEqualTo("/admin/logout");
 			assertThat(entry.httpStatus()).isEqualTo(405);
 		});
+	}
+
+	@Test
+	@DisplayName("UNIT-006: 로그인 화면과 정적 자산 GET 3경로는 인증된 운영자 세션에서도 기록하지 않고 다른 메서드는 기록한다")
+	void skipsLoginWebGetPathsButRecordsOtherMethods() throws Exception {
+		Set<String> excludedWithWeb = Set.of(
+				OperatorAccessLogFilter.endpoint("POST", "/admin/login"),
+				OperatorAccessLogFilter.endpoint("POST", "/admin/otp"),
+				OperatorAccessLogFilter.endpoint("POST", "/admin/logout"),
+				OperatorAccessLogFilter.endpoint("GET", "/admin/csrf"),
+				OperatorAccessLogFilter.endpoint("GET", "/admin/login"),
+				OperatorAccessLogFilter.endpoint("GET", "/admin/login/login.css"),
+				OperatorAccessLogFilter.endpoint("GET", "/admin/login/login.js"));
+		OperatorAccessLogFilter webFilter = new OperatorAccessLogFilter(
+				new OperatorAccessLogRecorder(repository), Clock.fixed(NOW, ZoneOffset.UTC), excludedWithWeb);
+
+		for (String authority : List.of("ROLE_OPERATOR", "ROLE_OPERATOR_OTP_PENDING",
+				"ROLE_OPERATOR_PASSWORD_CHANGE")) {
+			SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
+					"42", null, AuthorityUtils.createAuthorityList(authority)));
+			AtomicInteger calls = new AtomicInteger();
+			for (String path : List.of("/admin/login", "/admin/%6cogin", "/admin/login/login.css",
+					"/admin/login/login.js")) {
+				webFilter.doFilter(request("GET", path), new MockHttpServletResponse(),
+						(req, res) -> calls.incrementAndGet());
+			}
+			assertThat(calls).hasValue(4);
+		}
+		assertThat(repository.entries).isEmpty();
+
+		authenticateOperator("42");
+		webFilter.doFilter(request("DELETE", "/admin/login"), new MockHttpServletResponse(), respondingWith(405));
+		webFilter.doFilter(request("PUT", "/admin/login/login.js"), new MockHttpServletResponse(), respondingWith(405));
+
+		assertThat(repository.entries)
+				.extracting(entry -> entry.request().httpMethod() + " " + entry.request().requestPath())
+				.containsExactly("DELETE /admin/login", "PUT /admin/login/login.js");
 	}
 
 	@Test
