@@ -46,7 +46,8 @@ cp terraform.tfvars.example terraform.tfvars
 ### 3. 비밀값 준비
 
 Terraform은 DB 비밀번호와 `QELLO_AUTH_ACCESS_TOKEN_SECRET` 값을 생성하지
-않는다(D-3 §5 S-5). apply 시점에 별도로 제공한다.
+않는다(D-3 §5 S-5). 필요한 실행에 별도로 제공한다. D-12 A 교체에는 아래의
+보호된 Environment 절차를 따른다.
 
 ```bash
 export TF_VAR_db_password="<DB 비밀번호>"
@@ -83,12 +84,13 @@ ARN과 `.env` 값은 저장소·Issue·로그·CLI 인자에 기록하지 않는
 
 위 다섯 입력은 `sensitive`와 `ephemeral`이며 `value_wo`에만 전달한다. secret을 담은
 Terraform data source나 output을 추가하지 않는다. saved plan의 write-only 입력은 apply 때도
-동일한 보호된 입력 경로로 제공해야 한다. 기존 두 입력의 plan 취급이 바뀌었다는 뜻은 아니다.
+동일한 보호된 입력 경로로 제공해야 한다. D-12 A부터 앱 서명 키도 `sensitive`/`ephemeral`이다.
 값은 `infrastructure-apply`의 보호된 secret 입력으로 등록하며 SSM을 콘솔·CLI로 선생성하지 않는다.
 다른 GitHub gate, Environment, dispatch 확인 문구와 트리거는 변경하지 않는다.
 
-발급 후 compact UTF-8 JSON의 바이트 수만 기록한다. 기본은 Standard(4 KiB 이하)이며,
-4 KiB 초과~8 KiB 이하일 때 credential 하나만 Advanced 비용이 승인되어 있다.
+아래는 D-5 초기 도입 기준이다. **D-12 A는 등록할 원본으로 판단하며 Advanced 전환은 승인되지 않았다.**
+D-5에서는 발급 후 compact UTF-8 JSON의 바이트 수만 기록했다. 기본은 Standard(4 KiB 이하)이며,
+4 KiB 초과~8 KiB 이하일 때 credential 하나만 Advanced 비용이 승인되었다.
 `push_fcm_credential_json_tier` 설정은 사람의 plan과 보호 workflow가 같은 값으로 실행되도록
 검토된 Terraform 설정에 반영한 뒤 진행한다. ephemeral JSON에서 tier를 자동 계산하지 않는다.
 8 KiB도 넘으면 저장 방식을 재설계할 때까지 중단한다.
@@ -160,6 +162,7 @@ H-4a에 따라 다음 성공 배포에서만 교체하고 날짜별 사본이나
 재조회해 복구본을 덮어쓰지 않는다. 해당 세트가 없는 임의의 과거 이미지로 롤백하면 실패한다.
 중단된 게시의 pending 복구본이 있으면 이를 우선하고, 없으면 보관된 이전 성공 세트를 먼저
 확인하므로 같은 이미지 SHA에서 secret만 바꾼 배포도 이전 구성으로 복구할 수 있다.
+단, D-12 A의 서명 키·FCM 교체가 앱 health와 보관 세트 정리까지 끝난 뒤에는 아래의 복구 경계를 따른다.
 health와 설정 존재/형식을 확인한 뒤 복구 완료로 판단한다. 실제 배포·복구는 사람이 수행한다.
 
 ## 좌표 current key 준비와 적용
@@ -296,6 +299,58 @@ rollback하지 않는다. 새 key가 든 안전한 세트가 없으면 중단하
 
 롤백은 위 Push 배포 롤백과 같은 경로를 쓴다. #397 병합 뒤에는 OTP key 설정을 제거하지 않는다.
 OTP key 파라미터를 삭제하려면 `prevent_destroy` 해제를 별도로 승인받는다.
+
+## 앱 서명 키와 dev FCM 자격 증명 교체 (D-12 A, 사람 전용)
+
+`docs/reports/infrastructure/gh-429-D-12.md`의 A에만 적용한다. DB 비밀번호·좌표·운영자·push token
+암호화 설정은 바꾸지 않는다. 두 입력은 `sensitive`/`ephemeral`이며 `value_wo`로만 전달한다.
+`auth_token_secret_version`과 `push_fcm_credential_json_version`은 A에서 각각 `2`로 고정한다.
+같은 tier를 유지한다. 다음 교체에는 별도의 승인과 쓰기 버전 상향이 필요하다.
+
+1. **OPS-001 · 준비와 보호 적용.** `@Byuntil`이 #427 배포와 #428 적용·배포·인수를 확인한다. A PR은
+   Ruleset과 `@Byuntil`·`@tkv00` 중 PR 작성자가 아닌 지정 리뷰어 최소 한 명의 최종 head 승인을 충족해야
+   한다. 병합과 적용 사이 다른 병합·apply·배포·rollback·호스트 재시작을 동결한다. 대기 중인 명령이 없고
+   현재 이미지·구성이 건강한지 확인한다. 원본과 보호된 복구본을 준비한다. 앱 서명 키는 UTF-8 32바이트
+   이상이어야 하며 FCM은 동일 dev 발송 계정의 새 키를 사용한다. 등록할 UTF-8 JSON **원본**의 크기를
+   비공개로 확인한다(파일이면 `wc -c`로 내용 없이 바이트 수 확인). **4096바이트 초과는 중단**한다.
+   배포 중 compact JSON으로 줄어드는 크기는 승인 근거가 아니다. 새 값 두 개는 각각
+   `TF_VAR_AUTH_TOKEN_SECRET`, `TF_VAR_PUSH_FCM_CREDENTIAL_JSON`으로 `infrastructure-apply`
+   Environment에 등록한다. repository 수준의 옛 값이 대신 쓰이지 않는지 scope와 갱신을 확인한다.
+   사람이 병합 커밋의 plan에서 `aws_ssm_parameter.auth_token_secret`과
+   `aws_ssm_parameter.push_fcm_credential_json`만 제자리 갱신되는지 확인한다(갱신 2, 생성·삭제·교체
+   및 다른 변경은 0). 차이가 있으면 중단하고 `-target`을 쓰지 않는다. 병합 커밋·검토 plan 해시·State
+   최신성·별도 Environment 승인·확인 문구를 확인한 보호 workflow에서만 적용한다.
+   `INFRA_APPLY_ENABLED`는 실행 종료 직후 결과와 관계없이 `false`로 복원한다. 수렴과 새 SSM 값의
+   일치를 비공개로 확인하기 전 배포하지 않는다.
+2. **OPS-002 · 인증.** 같은 계정·Android 기기로 전환 전 보호 API 요청을 확인한다. 수렴 뒤 `main`에서
+   `image_sha`를 비운 정상 배포를 한다. 새 앱에서 옛 access token의 보호 요청은 401, 유효한 기기의
+   `POST /api/v1/auth/token` 자동 재발급은 200이어야 한다. 새 token 저장, 원 요청 성공, 기존 계정 유지를
+   모두 확인한다. 재발급 401은 계정 삭제로 이어지므로 인수 실패다.
+3. **OPS-003 · 폐기 전 발송.** 발급 전 두 dev 계정과 수신 기기 한 대, 아직 공감하지 않은 답변 두 개를
+   준비한다. 수신 계정의 답변 공감 알림·푸시 허용, 조용한 시간 밖, 일일 발송 예산 여유를 확인한다.
+   다른 계정이 첫 답변에 `PUT /api/v1/direction/answers/{answerId}/reaction`으로 새 공감을 한 번 남긴다.
+   묶음 창 10분과 worker 시간을 고려해 새 앱의 FCM 발송 성공과 지정 기기 수신을 둘 다 확인한다.
+   API 200, 알림함 생성이나 콘솔 직접 발송만으로는 통과가 아니다. 수신 확인 전에 공감을 취소하지 않는다.
+4. **OPS-004 · 폐기와 재확인.** OPS-002/003 통과, 현재 앱의 새 입력 사용과 구 `previous.json`·`pending.json`
+   부재를 값 출력 없이 확인한다. **새 FCM 키 발급 후 2시간 이내에 옛 키를 비활성화·폐기**하고 두 번째
+   답변으로 별개 이벤트를 만들어 발송·수신을 다시 확인한다. 시한 내 검증할 수 없으면 동결을 유지하고 즉시
+   담당자에게 발송 중지·구 키 차단 여부를 판단하도록 요청한다. 임의로 연장하지 않는다. 최신 `main`에서
+   다른 소비자가 없는지 확인한 뒤 repository 수준의 동명 secret 두 개만 제거한다. 이미 발급된 단기 OAuth
+   토큰은 키 삭제와 함께 취소되지 않는다. 결과는 성공 여부·날짜만 남기고 인수 뒤 동결을 해제한다.
+5. **OPS-005 · 복구 리허설.** 실서비스 장애 주입 없이 아래 경계를 사전 확인한다.
+   - 조회·검증·pull 실패는 게시 전 실패다. 입력·실행 조건을 고쳐 공란 SHA로 배포한다. SSM 결과가
+     `UNKNOWN`이면 기존 명령 종료를 확인하기 전 중복 전송하지 않는다.
+   - 게시 중단·start·health 실패 또는 회전 정리 실패로 pending이 남으면 공란 배포는 거절된다.
+     **구 FCM 키 폐기 전** 담당자가 구 서명 키 재신뢰 위험을 수락하는 경우에만 `main`에서
+     **게시 전 이미지 SHA**로 비상 rollback한다. pending 우선이며 SSM을 새로 읽지 않는다.
+     파일 복원만으로 성공 처리하지 말고 앱 재생성과 health를 확인한다. pending을 수동으로 옮기지 않는다.
+   - 서명 키나 FCM 값이 바뀌면 health 뒤 `previous`를 먼저 지우고 `pending` 삭제까지 끝내야 한다.
+     어느 삭제라도 실패하거나 명령이 중단되면 폐기하지 않는다. 두 슬롯이 이미 없으면 현 세트로 전진
+     복구한다. TLS 실패는 앱 커밋 이후이므로 TLS를 복구한 뒤 인수를 다시 한다.
+   - 정상 전환 직후 같은 SHA라도 현재의 새 구성만 쓰며, 보관 세트 없는 과거 SHA는 거절된다.
+     일시 장애는 공란 정상 재배포로, 이미지 결함은 **앱 변경만** 되돌린 수정 PR의 새 이미지와 공란 정상
+     배포로 복구한다. 옛 workflow ref, `.env`, 호스트 백업으로 구 세트를 재구성하지 않는다.
+     두 값이 모두 그대로인 일반 배포는 종전 rollback 계약을 유지한다.
 
 ## HTTPS 적용 (D-7)
 
