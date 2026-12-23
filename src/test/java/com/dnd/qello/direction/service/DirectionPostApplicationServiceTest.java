@@ -8,6 +8,8 @@
  * Source scenario: TEST-PLAN-GH-381-LOCATION-CONSENT-UNIT-005
  * Source scenario: TEST-PLAN-GH-381-LOCATION-CONSENT-UNIT-006
  * Source scenario: TEST-PLAN-GH-381-LOCATION-CONSENT-UNIT-007
+ * Extended at: 2026-12-23T14:07:54Z
+ * Source scenario: TEST-PLAN-GH-435-LOCATION-USAGE-RECORD-UNIT-001
  */
 package com.dnd.qello.direction.service;
 
@@ -45,12 +47,15 @@ import com.dnd.qello.direction.domain.DirectionRequestFingerprint;
 import com.dnd.qello.direction.domain.DirectionScheme;
 import com.dnd.qello.direction.domain.DirectionSchemeStatus;
 import com.dnd.qello.direction.domain.DirectionSchemeType;
+import com.dnd.qello.direction.domain.LocationUsageRecord;
+import com.dnd.qello.direction.domain.LocationUsageRecord.Operation;
 import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.gate.LocationCollectionGate;
 import com.dnd.qello.direction.gate.LocationCollectionGateProperties;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.DirectionSchemeRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -81,6 +86,8 @@ class DirectionPostApplicationServiceTest {
 	private DirectionPostService postService;
 	@Mock
 	private LocationConsentRepository consentRepository;
+	@Mock
+	private LocationUsageRecordRepository usageRecords;
 
 	private DirectionPostApplicationService service;
 	private DirectionScheme scheme;
@@ -113,6 +120,7 @@ class DirectionPostApplicationServiceTest {
 		org.assertj.core.api.Assertions.assertThat(captor.getValue().schemeId()).isEqualTo(SCHEME_ID);
 		org.assertj.core.api.Assertions.assertThat(captor.getValue().coarseRegionCode()).isNull();
 		org.assertj.core.api.Assertions.assertThat(captor.getValue().at()).isEqualTo(NOW);
+		verify(usageRecords).append(new LocationUsageRecord(USER_ID, Operation.PREVIEW, NOW));
 	}
 
 	@Test
@@ -207,7 +215,7 @@ class DirectionPostApplicationServiceTest {
 		return new DirectionPostApplicationService(accountRepository, presenceRepository, schemeRepository,
 				new DirectionSchemeProperties("OCTANT"), new DirectionPostPolicy(properties), postService,
 				Clock.fixed(NOW, ZoneOffset.UTC),
-				gate, consent);
+				gate, consent, usageRecords);
 	}
 
 	@Test
@@ -218,7 +226,8 @@ class DirectionPostApplicationServiceTest {
 		assertThatThrownBy(() -> disabled.preview(USER_ID))
 				.isInstanceOf(DirectionException.class)
 				.hasFieldOrPropertyWithValue("errorCode", DirectionErrorCode.LOCATION_COLLECTION_DISABLED);
-		verifyNoInteractions(consentRepository, accountRepository, presenceRepository, schemeRepository, postService);
+		verifyNoInteractions(consentRepository, accountRepository, presenceRepository, schemeRepository, postService,
+				usageRecords);
 	}
 
 	@Test

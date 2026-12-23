@@ -22,6 +22,8 @@ import com.dnd.qello.direction.domain.DirectionRequestFingerprint;
 import com.dnd.qello.direction.domain.DirectionScheme;
 import com.dnd.qello.direction.domain.DirectionSchemeStatus;
 import com.dnd.qello.direction.domain.DirectionSegment;
+import com.dnd.qello.direction.domain.LocationUsageRecord;
+import com.dnd.qello.direction.domain.LocationUsageRecord.Operation;
 import com.dnd.qello.direction.domain.PostAudience;
 import com.dnd.qello.direction.domain.PostRecipient;
 import com.dnd.qello.direction.error.DirectionErrorCode;
@@ -30,6 +32,7 @@ import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository.DirectionSegmentCandidateCount;
 import com.dnd.qello.direction.repository.DirectionPostRepository;
 import com.dnd.qello.direction.repository.DirectionSchemeRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 import com.dnd.qello.direction.repository.PostAudienceRepository;
 import com.dnd.qello.filtering.domain.FilterTarget;
 import com.dnd.qello.filtering.domain.FilterTargetType;
@@ -64,6 +67,7 @@ public class DirectionPostService {
 	private final MediaAttachmentService mediaAttachmentService;
 	private final AnswerModerationIntake moderationIntake;
 	private final PlatformTransactionManager transactionManager;
+	private final LocationUsageRecordRepository usageRecords;
 
 	@Transactional(readOnly = true)
 	public List<DirectionCandidate> preview(PreviewCommand command) {
@@ -172,6 +176,7 @@ public class DirectionPostService {
 		submitModeration(post);
 
 		enqueueMatchingEvent(post, audience, requestFingerprint, command);
+		usageRecords.append(new LocationUsageRecord(command.senderId(), Operation.SEND, command.submittedAt()));
 		return new SendResult(post, audience, List.of());
 	}
 

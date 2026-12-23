@@ -2,10 +2,13 @@
  * Created at: 2026-08-14T12:44:00+09:00
  * Source scenario: TEST-PLAN-GH-122-DIRECTION-PREVIEW-SUBMISSION-API-UNIT-001 through UNIT-007
  * Source scenario: TEST-PLAN-GH-137-DIRECTION-POST-MODERATION-UNIT-016 through UNIT-019 (added 2026-10-07T22:11:06+09:00)
+ * Extended at: 2026-12-23T14:07:54Z
+ * Source scenario: TEST-PLAN-GH-435-LOCATION-USAGE-RECORD-INT-005 (멱등 경쟁 복구 경계)
  */
 package com.dnd.qello.direction;
 
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -16,11 +19,16 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.core.namedparam.SqlParameterSource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
@@ -37,13 +45,17 @@ import com.dnd.qello.direction.domain.DirectionScheme;
 import com.dnd.qello.direction.domain.DirectionSchemeStatus;
 import com.dnd.qello.direction.domain.DirectionSchemeType;
 import com.dnd.qello.direction.domain.DirectionSegment;
+import com.dnd.qello.direction.domain.LocationUsageRecord;
+import com.dnd.qello.direction.domain.LocationUsageRecord.Operation;
 import com.dnd.qello.direction.domain.PostAudience;
 import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.DirectionPostRepository;
 import com.dnd.qello.direction.repository.DirectionSchemeRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 import com.dnd.qello.direction.repository.PostAudienceRepository;
+import com.dnd.qello.direction.repository.jdbc.JdbcLocationUsageRecordRepository;
 import com.dnd.qello.direction.service.DirectionPostService;
 import com.dnd.qello.filtering.domain.FilterTarget;
 import com.dnd.qello.filtering.domain.FilterTargetType;
@@ -66,6 +78,7 @@ import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -99,6 +112,8 @@ class DirectionPostSubmissionServiceTest {
 	private AnswerModerationIntake moderationIntake;
 	@Mock
 	private PlatformTransactionManager transactionManager;
+	@Mock
+	private LocationUsageRecordRepository usageRecords;
 
 	@InjectMocks
 	private DirectionPostService service;
@@ -185,6 +200,51 @@ class DirectionPostSubmissionServiceTest {
 		assertThat(retry.recipients()).isEmpty();
 		verify(postRepository, times(1)).save(any(DirectionPost.class));
 		verify(outboxEventRepository, times(1)).save(any(OutboxEvent.class));
+		verify(usageRecords).append(new LocationUsageRecord(SENDER_ID, Operation.SEND, AT));
+	}
+
+	@Test
+	@DisplayName("원장 INSERT 무결성 실패는 조회 가능한 멱등 결과가 있어도 재생하지 않고 발송을 롤백한다")
+	void ledgerConstraintViolationCannotBecomeReplay() {
+		when(postRepository.findBySenderAndIdempotencyKey(SENDER_ID, "submission-key"))
+				.thenReturn(Optional.empty(), Optional.of(savedPost));
+		var jdbc = mock(NamedParameterJdbcTemplate.class);
+		when(jdbc.update(anyString(), any(SqlParameterSource.class)))
+				.thenThrow(new DataIntegrityViolationException("synthetic DB row detail"));
+		var repository = new JdbcLocationUsageRecordRepository(jdbc);
+		doAnswer(invocation -> {
+			repository.append(invocation.getArgument(0));
+			return null;
+		}).when(usageRecords).append(any(LocationUsageRecord.class));
+
+		assertThatThrownBy(() -> service.send(command("submission-key", "본문")))
+				.isInstanceOf(DataAccessException.class)
+				.isNotInstanceOf(DataIntegrityViolationException.class)
+				.hasNoCause();
+		verify(postRepository).findBySenderAndIdempotencyKey(SENDER_ID, "submission-key");
+		verify(transactionManager).rollback(any(TransactionStatus.class));
+		verify(transactionManager, never()).commit(any(TransactionStatus.class));
+	}
+
+	@ParameterizedTest
+	@CsvSource({"23514, 23514", ", DataIntegrityViolationException",
+			"synthetic unsafe state, DataIntegrityViolationException"})
+	@DisplayName("원장 INSERT 실패는 중첩된 SQLState나 원래 예외 타입만 남기고 DB 원문과 원인은 노출하지 않는다")
+	void keepsOnlySafeLedgerFailureDiagnostic(String sqlState, String diagnostic) {
+		var jdbc = mock(NamedParameterJdbcTemplate.class);
+		var dbFailure = new SQLException("synthetic DB detail: ck_fixture row=fixture", sqlState);
+		var wrapped = new SQLException("synthetic SQL wrapper", null, dbFailure);
+		when(jdbc.update(anyString(), any(SqlParameterSource.class)))
+				.thenThrow(new DataIntegrityViolationException("synthetic repository detail", wrapped));
+		var repository = new JdbcLocationUsageRecordRepository(jdbc);
+
+		assertThatThrownBy(() -> repository.append(new LocationUsageRecord(SENDER_ID, Operation.SEND, AT)))
+				.isInstanceOf(DataAccessException.class)
+				.hasMessageEndingWith("(" + diagnostic + ")")
+				.hasMessageNotContaining("synthetic")
+				.hasMessageNotContaining("ck_fixture")
+				.hasMessageNotContaining("row=fixture")
+				.hasNoCause();
 	}
 
 	@Test

@@ -39,6 +39,7 @@ import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.DirectionPostRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 import com.dnd.qello.direction.repository.PostAudienceRepository;
 import com.dnd.qello.direction.repository.PostRecipientRepository;
 import com.dnd.qello.direction.repository.RecipientReceiveStateRepository;
@@ -331,7 +332,7 @@ class DirectionMatchingWorkerTest {
 				new DirectionPostProperties(DirectionPostProperties.DeliveryScope.GLOBAL, 0, 20_100_000,
 						Duration.ofHours(12), 300, 1),
 				new DirectionReceiveProperties(5), new DistanceBandPolicy(new FeedDistanceProperties(10_000)),
-				transactionManager, clock, accounts);
+				transactionManager, clock, accounts, mock(LocationUsageRecordRepository.class));
 	}
 
 	private AccountRepository accountsWithSender(AccountStatus status) {

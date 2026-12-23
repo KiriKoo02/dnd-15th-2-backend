@@ -37,6 +37,7 @@ import com.dnd.qello.direction.geo.CoordinateGeometry;
 import com.dnd.qello.direction.geo.RankedDirectionCandidate;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.DirectionPostRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 import com.dnd.qello.direction.repository.PostAudienceRepository;
 import com.dnd.qello.direction.repository.PostRecipientRepository;
 import com.dnd.qello.direction.repository.RecipientReceiveStateRepository;
@@ -146,7 +147,7 @@ class CoordinateCalculationTest {
 				new DirectionPostProperties(DirectionPostProperties.DeliveryScope.GLOBAL, 0, 20_100_000,
 						Duration.ofHours(12), 300, 1),
 				new DirectionReceiveProperties(5), new DistanceBandPolicy(new FeedDistanceProperties(10_000)),
-				transactions, Clock.fixed(AT, ZoneOffset.UTC), accounts);
+				transactions, Clock.fixed(AT, ZoneOffset.UTC), accounts, mock(LocationUsageRecordRepository.class));
 	}
 
 	private static RankedDirectionCandidate ranked(long id, String distance, long count, Instant last) {

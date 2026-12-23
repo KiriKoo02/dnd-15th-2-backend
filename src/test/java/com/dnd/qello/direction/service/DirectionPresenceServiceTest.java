@@ -6,6 +6,8 @@
  * Source scenario: TEST-PLAN-GH-381-LOCATION-CONSENT-UNIT-005
  * Source scenario: TEST-PLAN-GH-381-LOCATION-CONSENT-UNIT-006
  * Source scenario: TEST-PLAN-GH-381-LOCATION-CONSENT-UNIT-007
+ * Extended at: 2026-12-23T14:07:54Z
+ * Source scenario: TEST-PLAN-GH-435-LOCATION-USAGE-RECORD-UNIT-001
  */
 package com.dnd.qello.direction.service;
 
@@ -32,15 +34,19 @@ import com.dnd.qello.direction.consent.LocationConsentProperties;
 import com.dnd.qello.direction.consent.LocationConsentRepository;
 import com.dnd.qello.direction.consent.LocationConsentService;
 import com.dnd.qello.direction.domain.ActiveUserPresence;
+import com.dnd.qello.direction.domain.LocationUsageRecord;
+import com.dnd.qello.direction.domain.LocationUsageRecord.Operation;
 import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.gate.LocationCollectionGate;
 import com.dnd.qello.direction.gate.LocationCollectionGateProperties;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
+import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +58,7 @@ class DirectionPresenceServiceTest {
 	private FakePresenceRepository presenceRepository;
 	private DirectionPresenceService service;
 	private LocationConsentRepository consentRepository;
+	private final LocationUsageRecordRepository usageRecords = mock(LocationUsageRecordRepository.class);
 
 	@BeforeEach
 	void setUp() {
@@ -73,7 +80,7 @@ class DirectionPresenceServiceTest {
 				new DirectionPresenceProperties(TTL, BigDecimal.valueOf(100), Duration.ofSeconds(30),
 						Duration.ofMinutes(5)),
 				Clock.fixed(NOW, ZoneOffset.UTC),
-				gate, consent);
+				gate, consent, usageRecords);
 	}
 
 	@Test
@@ -90,7 +97,7 @@ class DirectionPresenceServiceTest {
 				.hasFieldOrPropertyWithValue("errorCode", DirectionErrorCode.LOCATION_COLLECTION_DISABLED);
 		assertThat(presenceRepository.saved).isNull();
 		assertThat(accountRepository.reads).isZero();
-		verifyNoInteractions(consentRepository);
+		verifyNoInteractions(consentRepository, usageRecords);
 	}
 
 	@Test
@@ -113,6 +120,7 @@ class DirectionPresenceServiceTest {
 		assertThat(presenceRepository.saved.getCoarseRegionCode()).isEqualTo("SERVER-REGION");
 		assertThat(presenceRepository.saved.getExpiresAt()).isEqualTo(NOW.minusSeconds(60).plus(TTL));
 		assertThat(presenceRepository.saved.isReceiveAllowed()).isFalse();
+		verify(usageRecords).append(new LocationUsageRecord(1L, Operation.UPDATE, NOW));
 	}
 
 	@Test
