@@ -1,6 +1,7 @@
 /*
  * Created at: 2026-12-04T03:10:25+09:00
  * Source scenario: TEST-PLAN-GH-377-OPERATOR-OTP-INT-002, INT-007 through INT-010
+ * Source scenario: TEST-PLAN-GH-428-OPERATOR-SEED-ACTIVATION-INT-004
  *
  * import 수가 많아 클래스 선언 위에 두면 정책 검사 범위(첫 30줄)를 벗어나므로 여기에 배치.
  */
@@ -12,6 +13,7 @@ import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import jakarta.servlet.http.Cookie;
 
@@ -19,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -30,7 +33,10 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import com.dnd.qello.auth.config.OperatorSeedProperties;
+import com.dnd.qello.auth.config.OperatorSeedRunner;
 import com.dnd.qello.auth.domain.LoginId;
 import com.dnd.qello.auth.security.RawPassword;
 import com.dnd.qello.auth.security.otp.OtpSecretProtector;
@@ -46,6 +52,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 // #377: 비밀번호만 통과한 OTP 대기 세션의 제한, OTP 통과 뒤의 비밀번호 변경 단계, 미등록 운영자, secret 암호화 저장과
 // 로그·접근 기록의 비밀값 부재를 실제 보안 체인과 PostgreSQL로 검증한다. OperatorLoginIntegrationTest와 같은 설정이라
@@ -85,6 +95,9 @@ class OperatorOtpIntegrationTest extends PostgisContainerIntegrationTestSupport 
 
 	@Autowired
 	private Clock clock;
+
+	@Autowired
+	private TransactionTemplate transactions;
 
 	private long operatorUserId;
 	private Csrf csrf;
@@ -243,6 +256,224 @@ class OperatorOtpIntegrationTest extends PostgisContainerIntegrationTestSupport 
 				.containsEntry("result_code", "AUT-APP-013"));
 	}
 
+	@Test
+	@DisplayName("GH428-INT004: 새 시드로 대상 운영자의 OTP만 재등록하고 기존 비밀번호와 같은 step 재사용 차단을 보존한다")
+	void reenrollsOnlyTheApprovedOperatorWithTheReissuedSeed(CapturedOutput output) throws Exception {
+		String loginId = "fixture-operator-428";
+		String passwordA = "Fixture-Seed-A428";
+		String passwordB = "Fixture-Seed-B428";
+		String changedPassword = "Fixture-Changed-428";
+		String encodedA = "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U";
+		String encodedB = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+		TotpSecret secretA = TotpSecret.fromBase32(encodedA);
+		TotpSecret secretB = TotpSecret.fromBase32(encodedB);
+		var seedA = new OperatorSeedProperties(true, loginId, passwordA, "otp-recovery",
+				REGION_CODE, "ko-KR", "Asia/Seoul", encodedA);
+		var seedB = new OperatorSeedProperties(true, loginId, passwordB, "otp-recovery",
+				REGION_CODE, "ko-KR", "Asia/Seoul", encodedB);
+
+		OperatorTestAccounts.enrollOtp(otpEnrollmentService, LOGIN_ID);
+		var control = credential(LOGIN_ID);
+		assertThat(control.get("otp_secret_ciphertext") != null).isTrue();
+		assertThat(jdbcTemplate.queryForList("SELECT user_id FROM operator_credential WHERE login_id = ?", loginId))
+				.isEmpty();
+		assertOperatorCounts(1);
+
+		EnrolledOperator enrolled = enrollAndChangePassword(seedA, secretA, changedPassword);
+		clearAndReenroll(seedB, enrolled, control);
+		ReissuedCodes codes = verifyReissuedOtp(enrolled, secretA, secretB);
+
+		assertCredentialMatches(credential(LOGIN_ID), control);
+		var finalAudit = jdbcTemplate.queryForList("SELECT * FROM operator_access_log ORDER BY id");
+		assertThat(finalAudit.containsAll(enrolled.audit())).as("기존 감사 행 보존").isTrue();
+		String auditText = objectMapper.writeValueAsString(finalAudit);
+		String logText = output.getAll();
+		for (String value : List.of(passwordA, passwordB, changedPassword, encodedA, encodedB,
+				enrolled.initialCode(), codes.oldCode(), codes.newCode())) {
+			assertThat(logText.contains(value) || auditText.contains(value))
+					.as("합성 입력과 OTP 코드가 출력 또는 감사 로그에 남지 않음").isFalse();
+		}
+	}
+
+	private EnrolledOperator enrollAndChangePassword(OperatorSeedProperties seedA, TotpSecret secretA,
+			String changedPassword) throws Exception {
+		String loginId = seedA.loginId();
+		String passwordA = seedA.password();
+		runSeed(seedA, "created=true otpEnrolled=true");
+		assertOperatorCounts(2);
+		var initial = credential(loginId);
+		long userId = (Long) initial.get("user_id");
+		assertThat(userId).isNotEqualTo(operatorUserId);
+		assertThat(initial.get("otp_secret_ciphertext") != null).isTrue();
+		Cookie pending = pendingOtp(loginId, passwordA, userId);
+		long initialStep = TotpCodeVerifier.stepAt(clock.instant()) + 1;
+		String initialCode = TotpCodeVerifier.codeAt(secretA, initialStep);
+		Cookie restricted = sessionCookie(mockMvc.perform(otp(pending, initialCode))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.userId").value(userId))
+				.andExpect(jsonPath("$.data.passwordChangeRequired").value(true))
+				.andReturn());
+		mockMvc.perform(withCsrf(post("/admin/password")).cookie(restricted)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(
+						Map.of("currentPassword", passwordA, "newPassword", changedPassword))))
+				.andExpect(status().isOk());
+		var before = credential(loginId);
+		assertThat(before.get("password_hash").equals(initial.get("password_hash"))).isFalse();
+		assertThat(before.get("password_change_required")).isEqualTo(false);
+		assertThat(before.get("otp_last_used_step")).isEqualTo(initialStep);
+		var audit = jdbcTemplate.queryForList("SELECT * FROM operator_access_log ORDER BY id");
+		assertThat(audit.isEmpty()).isFalse();
+		return new EnrolledOperator(loginId, userId, changedPassword, before, audit, initialCode);
+	}
+
+	private void clearAndReenroll(OperatorSeedProperties seedB, EnrolledOperator enrolled, Map<String, Object> control)
+			throws Exception {
+		String loginId = enrolled.loginId();
+		long userId = enrolled.userId();
+		String changedPassword = enrolled.changedPassword();
+		var before = enrolled.credential();
+		var audit = enrolled.audit();
+		runSeed(seedB, "created=false otpEnrolled=false");
+		assertOperatorCounts(2);
+		assertCredentialMatches(credential(loginId), before);
+
+		clearOtpRegistration(userId, LOGIN_ID, 0);
+		assertCredentialMatches(credential(loginId), before);
+		assertCredentialMatches(credential(LOGIN_ID), control);
+		clearOtpRegistration(userId, loginId, 1);
+		var cleared = credential(loginId);
+		var expectedCleared = new java.util.LinkedHashMap<>(before);
+		expectedCleared.put("otp_secret_ciphertext", null);
+		expectedCleared.put("otp_last_used_step", null);
+		assertCredentialMatches(cleared, expectedCleared);
+		assertCredentialMatches(credential(LOGIN_ID), control);
+		assertThat(jdbcTemplate.queryForList("SELECT * FROM operator_access_log ORDER BY id").equals(audit)).isTrue();
+		mockMvc.perform(login(loginId, changedPassword))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.errorDetail.code").value("AUT-APP-013"));
+
+		runSeed(seedB, "created=false otpEnrolled=true");
+		var reenrolled = credential(loginId);
+		assertThat(reenrolled.get("user_id")).isEqualTo(userId);
+		assertThat(reenrolled.get("password_hash").equals(before.get("password_hash"))).isTrue();
+		assertThat(reenrolled.get("password_change_required")).isEqualTo(false);
+		assertThat(reenrolled.get("otp_secret_ciphertext") != null).isTrue();
+		assertThat(reenrolled.get("otp_last_used_step")).isNull();
+		runSeed(seedB, "created=false otpEnrolled=false");
+		assertCredentialMatches(credential(loginId), reenrolled);
+		assertOperatorCounts(2);
+	}
+
+	private ReissuedCodes verifyReissuedOtp(EnrolledOperator enrolled, TotpSecret secretA, TotpSecret secretB)
+			throws Exception {
+		String loginId = enrolled.loginId();
+		long userId = enrolled.userId();
+		String changedPassword = enrolled.changedPassword();
+		Cookie pending = pendingOtp(loginId, changedPassword, userId);
+		long step = TotpCodeVerifier.stepAt(clock.instant()) + 1;
+		String oldCode = TotpCodeVerifier.codeAt(secretA, step);
+		String newCode = TotpCodeVerifier.codeAt(secretB, step);
+		// step - 1부터 step + 1까지 시간이 이동해도 두 입력의 판정과 B의 일치 step이 같아야 한다.
+		for (long candidate = step - 2; candidate <= step + 2; candidate++) {
+			String candidateCode = TotpCodeVerifier.codeAt(secretB, candidate);
+			assertThat(oldCode.equals(candidateCode)).as("이전 입력과 새 입력의 코드 충돌").isFalse();
+			if (candidate != step) {
+				assertThat(newCode.equals(candidateCode)).as("새 입력의 step 간 코드 충돌").isFalse();
+			}
+		}
+		mockMvc.perform(otp(pending, oldCode))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.errorDetail.code").value("AUT-APP-011"));
+		mockMvc.perform(otp(pending, newCode))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.userId").value(userId))
+				.andExpect(jsonPath("$.data.passwordChangeRequired").value(false));
+		Cookie replay = pendingOtp(loginId, changedPassword, userId);
+		mockMvc.perform(otp(replay, newCode))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.errorDetail.code").value("AUT-APP-011"));
+		assertThat(TotpCodeVerifier.stepAt(clock.instant())).as("재사용 시에도 발급 step이 허용 창 안")
+				.isBetween(step - 1, step + 1);
+		assertThat(credential(loginId).get("otp_last_used_step")).isEqualTo(step);
+		return new ReissuedCodes(oldCode, newCode);
+	}
+
+	private record EnrolledOperator(String loginId, long userId, String changedPassword,
+			Map<String, Object> credential, List<Map<String, Object>> audit, String initialCode) {
+	}
+
+	private record ReissuedCodes(String oldCode, String newCode) {
+	}
+
+	private void runSeed(OperatorSeedProperties properties, String expected) {
+		Logger logger = (Logger) LoggerFactory.getLogger(OperatorSeedRunner.class);
+		ListAppender<ILoggingEvent> logs = new ListAppender<>();
+		logs.start();
+		logger.addAppender(logs);
+		try {
+			new OperatorSeedRunner(operatorSeedService, otpEnrollmentService, properties).run(null);
+			// 전체 스위트에서는 observability 프로필의 JSON 콘솔 형식이 적용될 수 있다.
+			assertThat(logs.list.size()).isEqualTo(1);
+			String message = "operator seed finished for loginId=" + properties.loginId() + " " + expected;
+			assertThat(logs.list.getFirst().getFormattedMessage().equals(message))
+					.as("runner 결과: " + expected).isTrue();
+		} finally {
+			logger.detachAppender(logs);
+			logs.stop();
+		}
+	}
+
+	private Cookie pendingOtp(String loginId, String password, long userId) throws Exception {
+		return sessionCookie(mockMvc.perform(login(loginId, password))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.userId").value(userId))
+				.andExpect(jsonPath("$.data.otpRequired").value(true))
+				.andReturn());
+	}
+
+	private Map<String, Object> credential(String loginId) {
+		return jdbcTemplate.queryForMap("SELECT * FROM operator_credential WHERE login_id = ?", loginId);
+	}
+
+	private static void assertCredentialMatches(Map<String, Object> actual, Map<String, Object> expected) {
+		assertThat(actual.keySet()).isEqualTo(expected.keySet());
+		for (var entry : expected.entrySet()) {
+			assertThat(Objects.deepEquals(actual.get(entry.getKey()), entry.getValue()))
+					.as("credential 필드 보존: " + entry.getKey()).isTrue();
+		}
+	}
+
+	private void assertOperatorCounts(int count) {
+		assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM user_account", Integer.class)).isEqualTo(count);
+		assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM operator_credential", Integer.class))
+				.isEqualTo(count);
+	}
+
+	private void clearOtpRegistration(long userId, String loginId, int expectedCount) {
+		transactions.executeWithoutResult(transaction -> {
+			var locked = jdbcTemplate.queryForList("""
+					SELECT user_id FROM operator_credential
+					WHERE user_id = ? AND login_id = ? AND otp_secret_ciphertext IS NOT NULL
+					FOR UPDATE
+					""", Long.class, userId, loginId);
+			if (locked.size() != 1) {
+				transaction.setRollbackOnly();
+				assertThat(locked).isEmpty();
+				assertThat(expectedCount).isZero();
+				return;
+			}
+			int updated = jdbcTemplate.update("""
+					UPDATE operator_credential SET otp_secret_ciphertext = NULL, otp_last_used_step = NULL
+					WHERE user_id = ?
+					""", locked.getFirst());
+			if (updated != 1 || expectedCount != 1) {
+				transaction.setRollbackOnly();
+			}
+			assertThat(updated).isEqualTo(expectedCount);
+		});
+	}
+
 	private List<String> events() {
 		return jdbcTemplate.queryForList("SELECT * FROM operator_access_log ORDER BY id").stream()
 				.map(row -> row.get("event_type") + " " + row.get("http_method") + " " + row.get("request_path") + " "
@@ -264,9 +495,13 @@ class OperatorOtpIntegrationTest extends PostgisContainerIntegrationTestSupport 
 	}
 
 	private MockHttpServletRequestBuilder login() {
+		return login(LOGIN_ID, PASSWORD);
+	}
+
+	private MockHttpServletRequestBuilder login(String loginId, String password) {
 		return withCsrf(post("/admin/login"))
 				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"loginId\":\"%s\",\"password\":\"%s\"}".formatted(LOGIN_ID, PASSWORD));
+				.content("{\"loginId\":\"%s\",\"password\":\"%s\"}".formatted(loginId, password));
 	}
 
 	private MockHttpServletRequestBuilder otp(Cookie session, String code) {
