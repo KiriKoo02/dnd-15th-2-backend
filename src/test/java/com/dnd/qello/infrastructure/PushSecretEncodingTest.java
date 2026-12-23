@@ -47,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-UNIT-002 (added 2026-12-04T03:59:02+09:00)
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-UNIT-003 (added 2026-12-04T03:59:02+09:00)
  * Source scenario: TEST-PLAN-GH-424-CLOSE-PLAINTEXT-8080-UNIT-002 (added 2026-12-23T01:04:31+09:00)
+ * Source scenario: TEST-PLAN-GH-428-OPERATOR-SEED-ACTIVATION-UNIT-001 through UNIT-002
  * </pre>
  */
 class PushSecretEncodingTest {
@@ -111,7 +112,7 @@ class PushSecretEncodingTest {
 			phrase = "QELLO_AUTH_OPERATOR_SEED_PASSWORD"
 			totp = "QELLO_AUTH_OPERATOR_SEED_TOTP_SECRET"
 			constants = {
-			    "QELLO_AUTH_OPERATOR_SEED_ENABLED": "false",
+			    "QELLO_AUTH_OPERATOR_SEED_ENABLED": "true",
 			    "QELLO_AUTH_OPERATOR_SEED_NICKNAME": "qello-operator",
 			    "QELLO_AUTH_OPERATOR_SEED_COARSE_REGION_CODE": "KR",
 			    "QELLO_AUTH_OPERATOR_SEED_LOCALE": "ko-KR",
@@ -381,7 +382,7 @@ class PushSecretEncodingTest {
 	@DisplayName("D9 UNIT007: 운영자 비밀·시드 상수의 중복 할당만 교체하고 CRLF·무관한 multiline을 보존하며 멱등 갱신한다")
 	void operatorEnvironmentUpdate() throws Exception {
 		run(OPERATOR + """
-				assert runtime["OPERATOR_SEED_CONSTANTS"] == constants, "seed constants differ from D-9 stage 1"
+				assert runtime["OPERATOR_SEED_CONSTANTS"] == constants, "seed constants differ from D-11"
 				assert set(otp) | set(seed) | set(constants) <= set(runtime["RUNTIME_KEYS"]), "runtime key missing"
 				first = {**otp, **seed, phrase: "Fixture$Pass'1" + chr(92), **constants}
 				second = {**first, otp_id: "fixture-operator-otp-next",

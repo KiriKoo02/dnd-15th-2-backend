@@ -164,10 +164,10 @@ OPERATOR_SEED_KEYS = (
 )
 OPERATOR_SEED_SUFFIXES = ("operator-seed-login-id", "operator-seed-password", "operator-seed-totp-secret")
 # 비밀이 아닌 시드 값은 SSM이 아니라 runtime이 직접 넣는다. 신규 부팅과 기존 호스트 배포가 같은 구간을 쓰고
-# 배포 경로의 settings에는 defaults가 없기 때문이다. ENABLED는 D-9 1단계 동안 false로 고정한다.
-# 활성화(true)는 #397 배포, HTTPS와 평문 운영자 경로 차단, TOTP secret 재발급 뒤 별도 PR로만 바꾼다.
+# 배포 경로의 settings에는 defaults가 없기 때문이다. D-11에서는 #427 정상 배포와 교체한 네 입력의
+# SSM 반영·대조가 끝날 때까지 배포와 새 부팅을 동결한다. 시드 비활성화는 D-9 3단계에서 별도 승인한다.
 OPERATOR_SEED_CONSTANTS = {
-    "QELLO_AUTH_OPERATOR_SEED_ENABLED": "false",
+    "QELLO_AUTH_OPERATOR_SEED_ENABLED": "true",
     "QELLO_AUTH_OPERATOR_SEED_NICKNAME": "qello-operator",
     "QELLO_AUTH_OPERATOR_SEED_COARSE_REGION_CODE": "KR",
     "QELLO_AUTH_OPERATOR_SEED_LOCALE": "ko-KR",

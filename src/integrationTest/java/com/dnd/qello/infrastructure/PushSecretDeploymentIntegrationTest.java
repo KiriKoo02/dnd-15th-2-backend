@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Source scenario: TEST-PLAN-GH-399-PUSH-DEPLOY-TEST-FLAKE-INT-002
  * Source scenario: TEST-PLAN-GH-394-TEST-SERVER-HTTPS-INT-001 through INT-008, INT-011 (added 2026-12-04T04:05:29+0900)
  * Source scenario: TEST-PLAN-GH-424-CLOSE-PLAINTEXT-8080-INT-001 through INT-006 (added 2026-12-23T01:04:31+09:00)
+ * Source scenario: TEST-PLAN-GH-428-OPERATOR-SEED-ACTIVATION-INT-001 through INT-003
  * </pre>
  */
 class PushSecretDeploymentIntegrationTest {
@@ -82,7 +83,7 @@ class PushSecretDeploymentIntegrationTest {
 			    "operator-otp-current-key-id", "operator-otp-current-key", "operator-seed-login-id",
 			    "operator-seed-password", "operator-seed-totp-secret")
 			seed_constants = {
-			    "QELLO_AUTH_OPERATOR_SEED_ENABLED": "false", "QELLO_AUTH_OPERATOR_SEED_NICKNAME": "qello-operator",
+			    "QELLO_AUTH_OPERATOR_SEED_ENABLED": "true", "QELLO_AUTH_OPERATOR_SEED_NICKNAME": "qello-operator",
 			    "QELLO_AUTH_OPERATOR_SEED_COARSE_REGION_CODE": "KR", "QELLO_AUTH_OPERATOR_SEED_LOCALE": "ko-KR",
 			    "QELLO_AUTH_OPERATOR_SEED_TIMEZONE": "Asia/Seoul"}
 			override = os.environ.get("QELLO_TEST_COMPOSE")
@@ -358,7 +359,7 @@ class PushSecretDeploymentIntegrationTest {
 			            coordinate_id: "FIXTURE_COORDINATE_PARENT_ID",
 			            coordinate_key: base64.b64encode(bytes(range(192, 224))).decode(),
 			            **{key: "polluted-parent" for key in (*operator_keys, *seed_constants)},
-			            "QELLO_AUTH_OPERATOR_SEED_ENABLED": "true",
+			            "QELLO_AUTH_OPERATOR_SEED_ENABLED": "false",
 			        }
 
 			    def secrets(self, label):
@@ -519,7 +520,7 @@ class PushSecretDeploymentIntegrationTest {
 			            assert actual.get(key) == value, "operator effective value mismatch: " + key
 			            assert self.pair()[".env"].count(key + "=") == 1, "duplicate operator assignment: " + key
 			            assert overlay["services"]["app"]["environment"][key] == "${" + key + ":?required}"
-			        assert actual["QELLO_AUTH_OPERATOR_SEED_ENABLED"] == "false"
+			        assert actual["QELLO_AUTH_OPERATOR_SEED_ENABLED"] == "true"
 			        assert set(overlay["services"]["app"]["environment"]) == {
 			            *keys, coordinate_id, coordinate_key, *expected}, "unexpected override keys"
 
@@ -712,7 +713,7 @@ class PushSecretDeploymentIntegrationTest {
 				success(host.deploy())
 				host.assert_push()
 				actual = host.effective()
-				assert host.env["QELLO_AUTH_OPERATOR_SEED_ENABLED"] == "true"
+				assert host.env["QELLO_AUTH_OPERATOR_SEED_ENABLED"] == "false"
 				for key in (*operator_keys, *seed_constants):
 				    assert host.env[key] != actual["services"]["app"]["environment"][key], "parent value used: " + key
 				    assert key not in before["services"]["app"]["environment"], key
@@ -983,8 +984,32 @@ class PushSecretDeploymentIntegrationTest {
 				assert {key: boot_environment[key] for key in seed_constants} == seed_constants
 				assert len(compressed) <= 16384
 				assert boot.effective()["services"]["app"]["image"] == image_b
-				boot.safe_files()
-				existing.safe_files()
+				rotated = {
+				    operator_keys[0]: "FIXTURE_OPERATOR_OTP_428_REISSUED_ID",
+				    operator_keys[1]: base64.b64encode(hashlib.sha256(b"fixture-otp-key-428-reissue").digest()).decode(),
+				    operator_keys[3]: "FIXTURE_LEAK_428_REISSUED_PW_a9$'x",
+				    operator_keys[4]: base64.b32encode(bytes(range(20))).decode(),
+				}
+				for host, deploy in ((boot, lambda: boot.host(source)), (existing, existing.workflow)):
+				    prior = host.effective(tls=True)
+				    pair = host.pair()
+				    assert all(prior["services"]["app"]["environment"][key] != value
+				               for key, value in rotated.items())
+				    host.values.update(rotated)
+				    host.control["parameters"].update({suffix: rotated[key]
+				                                       for key, suffix in zip(operator_keys, operator_suffixes)
+				                                       if key in rotated})
+				    host.secret_sentinels.extend(rotated.values())
+				    host.save()
+				    success(deploy())
+				    host.assert_push()
+				    current = host.effective(tls=True)
+				    assert current["services"]["app"]["environment"] == {
+				        **prior["services"]["app"]["environment"], **rotated}, "reissue changed other app inputs"
+				    assert current["services"]["db"] == prior["services"]["db"]
+				    assert app_publish(current) == LOOPBACK
+				    assert host.backup() == pair
+				    host.safe_files()
 				""");
 	}
 

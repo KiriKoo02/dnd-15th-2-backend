@@ -309,13 +309,13 @@ variable "operator_otp_current_key_id" {
 }
 
 variable "operator_otp_current_key_id_version" {
-  description = "운영자 OTP current key ID의 value_wo_version. 첫 회전 설계 승인 전에는 초기 버전만 허용한다."
+  description = "운영자 OTP current key ID의 value_wo_version. D-11 개정 1의 등록 전 교체 버전만 허용한다."
   type        = number
-  default     = 1
+  default     = 2
 
   validation {
-    condition     = var.operator_otp_current_key_id_version == 1
-    error_message = "operator_otp_current_key_id_version은 값 교체를 승인하는 설계 변경 전까지 1이어야 한다."
+    condition     = var.operator_otp_current_key_id_version == 2
+    error_message = "operator_otp_current_key_id_version은 다음 교체를 승인하는 설계 변경 전까지 2여야 한다."
   }
 }
 
@@ -327,13 +327,13 @@ variable "operator_otp_current_key_base64" {
 }
 
 variable "operator_otp_current_key_base64_version" {
-  description = "운영자 OTP current key의 value_wo_version. 첫 회전 설계 승인 전에는 초기 버전만 허용한다."
+  description = "운영자 OTP current key의 value_wo_version. D-11 개정 1의 등록 전 교체 버전만 허용한다."
   type        = number
-  default     = 1
+  default     = 2
 
   validation {
-    condition     = var.operator_otp_current_key_base64_version == 1
-    error_message = "operator_otp_current_key_base64_version은 값 교체를 승인하는 설계 변경 전까지 1이어야 한다."
+    condition     = var.operator_otp_current_key_base64_version == 2
+    error_message = "operator_otp_current_key_base64_version은 다음 교체를 승인하는 설계 변경 전까지 2여야 한다."
   }
 }
 
@@ -363,13 +363,13 @@ variable "operator_seed_password" {
 }
 
 variable "operator_seed_password_version" {
-  description = "시드 운영자 초기 비밀번호의 value_wo_version. 값 교체를 승인하는 설계 변경 전에는 초기 버전만 허용한다."
+  description = "시드 운영자 초기 비밀번호의 value_wo_version. D-11 재발급 버전만 허용하며 다음 교체는 별도 설계 승인이 필요하다."
   type        = number
-  default     = 1
+  default     = 2
 
   validation {
-    condition     = var.operator_seed_password_version == 1
-    error_message = "operator_seed_password_version은 값 교체를 승인하는 설계 변경 전까지 1이어야 한다."
+    condition     = var.operator_seed_password_version == 2
+    error_message = "operator_seed_password_version은 다음 교체를 승인하는 설계 변경 전까지 2여야 한다."
   }
 }
 
@@ -381,13 +381,13 @@ variable "operator_seed_totp_secret" {
 }
 
 variable "operator_seed_totp_secret_version" {
-  description = "시드 운영자 TOTP secret의 value_wo_version. 값 교체를 승인하는 설계 변경 전에는 초기 버전만 허용한다."
+  description = "시드 운영자 TOTP secret의 value_wo_version. D-11 재발급 버전만 허용하며 다음 교체는 별도 설계 승인이 필요하다."
   type        = number
-  default     = 1
+  default     = 2
 
   validation {
-    condition     = var.operator_seed_totp_secret_version == 1
-    error_message = "operator_seed_totp_secret_version은 값 교체를 승인하는 설계 변경 전까지 1이어야 한다."
+    condition     = var.operator_seed_totp_secret_version == 2
+    error_message = "operator_seed_totp_secret_version은 다음 교체를 승인하는 설계 변경 전까지 2여야 한다."
   }
 }
 

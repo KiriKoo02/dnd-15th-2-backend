@@ -211,14 +211,16 @@ bytes의 SHA-256을 사용한다. 원본/복구본/SSM은 사람 로컬 메모�
 암호문과 백업이 요구하는 key는 보존하고, DB rollback은 #388 담당과 별도 승인한다.
 첫 회전은 previous 인프라·reader-first 배포·기술적 배포/부팅 동결을 별도 승인받은 뒤에만 한다.
 
-## 운영자 OTP key와 시드 비밀 준비와 적용(D-9)
+## 운영자 OTP key와 시드 활성화(D-9 2단계, D-11)
 
 `docs/reports/infrastructure/gh-400-D-9.md`(D-9, #400)에 따라 운영자 TOTP secret 암호화 key 2개와 시드 비밀 3개를
-같은 SSM SecureString + `value_wo` 경로로 주입한다. 이 단계에서 시드는 꺼져 있다
-(`QELLO_AUTH_OPERATOR_SEED_ENABLED=false`는 배포 runtime 상수). 운영자 계정은 새로 생기지 않는다.
-시드 활성화는 #397 배포, test-server HTTPS(#394)와 평문 운영자 경로 차단 확인, TOTP secret 재발급 뒤 별도 PR로 한다.
-OTP key는 current만 두며 previous 슬롯과 회전은 별도 설계 전까지 쓰지 않는다. 회전 재검토일은 `2027-06-04`다.
-담당(key 발급·병합 동결 `@Byuntil`, 복구본 보관·TOTP 등록 운영자 `@tkv00`)은 H-7을 따른다.
+같은 SSM SecureString + `value_wo` 경로로 주입한다. 1단계는 시드를 꺼 둔 채 주입만 했다.
+`docs/reports/infrastructure/gh-428-D-11.md`(D-11, #428)는 초기 비밀번호와 TOTP secret을 재발급하고 배포 runtime
+상수 `QELLO_AUTH_OPERATOR_SEED_ENABLED`를 `true`로 바꾼다. 개정 1은 운영자와 OTP 암호문이 없을 때만 OTP 암호화
+key ID·key를 함께 바꾼다. 이번에만 previous 슬롯 없이 current를 교체하며, 다음 회전은 D-9 H-1의 별도 설계를 따른다.
+회전 재검토일은 `2027-06-04`다.
+발급·병합 동결·TOTP 등록 운영자·후속 이슈와 두 복구본(TOTP secret, OTP 암호화 key)의 보관은 모두 `@Byuntil`이 맡는다.
+복구본은 보호된 비밀번호 관리자에 보관하고 공유하지 않는다. DB 재등록도 `@Byuntil`이 맡되 실행할 때마다 별도 승인을 받는다.
 
 | Terraform 입력 | infrastructure-apply Environment secret | app 환경변수 | 삭제 보호 |
 | --- | --- | --- | --- |
@@ -228,9 +230,11 @@ OTP key는 current만 두며 previous 슬롯과 회전은 별도 설계 전까�
 | `operator_seed_password` | `TF_VAR_OPERATOR_SEED_PASSWORD` | `QELLO_AUTH_OPERATOR_SEED_PASSWORD` | 없음 |
 | `operator_seed_totp_secret` | `TF_VAR_OPERATOR_SEED_TOTP_SECRET` | `QELLO_AUTH_OPERATOR_SEED_TOTP_SECRET` | 없음 |
 
-새 다섯 secret은 repository/organization 수준에 등록하지 않고 `infrastructure-apply` Environment secret에만 등록한다.
+위 다섯 secret은 repository/organization 수준에 등록하지 않고 `infrastructure-apply` Environment secret에만 등록한다.
 값 변수는 sensitive/ephemeral이며 `value_wo`로만 전달한다. SSM 파라미터는 Terraform이 만들므로 수동 선생성하지 않는다.
-`_version` 변수는 1만 허용한다. 값을 바꿀 때는 승인된 코드 변경으로 제한을 풀고 version을 올린다.
+시드 초기 비밀번호·TOTP secret과 OTP 암호화 key ID·key의 `_version`은 D-11 개정 1에서 각각 2로 고정한다.
+login ID를 포함한 나머지 입력과 version은 그대로다.
+다음 교체도 보호 입력의 교체와 승인된 코드의 version 상향을 같은 작업 창에서 진행한다.
 
 준비할 값의 형식은 배포 runtime이 staging 전에 검사하고, 어긋나면 기존 `.env`·`compose.push.yaml`·실행 중 app을
 보존한 채 배포를 멈춘다. 원문은 출력하지 않는다.
@@ -245,32 +249,50 @@ OTP key는 current만 두며 previous 슬롯과 회전은 별도 설계 전까�
 
 닉네임·지역 코드·locale·timezone은 비밀이 아니므로 SSM에 두지 않고 runtime 상수로 둔다. 바꾸려면 코드 리뷰를 거친다.
 
-초기 적용 순서(이 순서를 지킨다).
+### 활성화 순서(사람 전용)
 
-1. 사람이 위 다섯 값을 만들어 Environment secret으로 등록하고, 원본과 복구본을 별도 보호 저장소에 보관한다.
-2. 인프라 PR을 승인·병합한다. 병합 직전 기존 배포가 끝났는지 확인하고, `@Byuntil`은 apply·주입 검증이 끝날 때까지
-   자동 deploy trigger 경로의 main 병합과 임의 dispatch를 동결한다. 새 runtime이 아직 없는 파라미터를 조회하면 배포가 실패한다.
-3. 승인된 PR과 보호 Environment 게이트를 통과한 workflow에서 사람이 apply한다.
-4. `image_sha`를 비운 정상 `workflow_dispatch`로 기존 앱에 주입한다. `image_sha`를 지정하면 보관 세트를 쓰는 rollback
-   모드여서 새 SSM 값을 읽지 않는다.
-5. OTP key ID·key를 좌표 key와 같은 방식(D-6 §7)의 fingerprint 대조로 원본·복구본·SSM·실행 중 컨테이너에서 확인한다.
-   MATCH/MISMATCH만 남기고 하나라도 MISMATCH이거나 비교할 수 없으면 #397 병합을 막는다. 시드 비밀 세 개는 형식 검사만 한다.
-   실제 값·ID·전체 config/inspect·오류 원문은 출력하지 않는다.
-6. app health, DB·auth·push·좌표 값 보존, 실행 중 컨테이너에 다섯 변수와 `ENABLED=false`가 전달됐는지(값 출력 없이 존재 여부만),
-   허용 목록 밖 파라미터 read/decrypt 거부를 확인한다.
-7. 대조가 끝난 뒤에만 #397을 병합·배포하고 동결을 해제한다.
+1. `@Byuntil`이 시드를 끈 상태의 #427 정상 배포와 안전하게 복구할 이미지·구성 세트를 확인한다. #397 배포, HTTPS(#394),
+   평문 운영자 경로 차단(#424), 지정 login ID의 기존 credential 부재도 확인한다. 병합 전 진행·대기 중인 배포가
+   없는 것을 확인하고 자동 배포를 유발하는 main 병합, 임의 dispatch, 병렬 인프라 적용과 새 부팅을 동결한다. 동결할 수 없으면 병합하지 않는다.
+2. 새 OTP 암호화 key ID·key의 원본과 복구본을 서로 다른 보호 저장소에 보관하고 D-6 §7 방식으로 대조한다.
+   MATCH 여부만 남기고 불일치하거나 비교할 수 없으면 중단한다. 이 두 값과 재발급한 초기 비밀번호·TOTP secret을
+   기존 보호 Environment 입력에 준비한다. login ID는 바꾸지 않는다.
+3. 사람의 plan에서 시드 비밀번호·TOTP secret, OTP 암호화 key ID·key의 SecureString 네 개만 제자리 갱신되는지 확인한다. 생성·교체·삭제나
+   다른 diff가 하나라도 있으면 중단한다. `@Byuntil`·`@tkv00`에게 리뷰를 요청하고, 둘 중 PR 작성자가 아닌 최소 한 명의
+   최종 head 승인과 Ruleset을 확인한다. 병합 commit·검토된 plan 해시·State 최신성 일치, 별도의 `infrastructure-apply`
+   Environment 승인과 확인 문구를 거친 보호 workflow만 적용한다.
+4. 적용 직전 사람이 `operator_credential` 전체 행 수와 `otp_secret_ciphertext`가 NULL이 아닌 행 수가 모두 0인지
+   확인하고 건수만 기록한다. 하나라도 있거나 확인할 수 없으면 적용을 중단하고 previous 슬롯 설계로 돌아간다.
+   `INFRA_APPLY_ENABLED`는 보호된 적용 실행 중에만 `true`로 둔다. 성공·실패·취소와 무관하게 실행 종료 즉시 `false`로
+   복원하고 재확인한다. 복원 상태가 불명확하면 중단한다. 이 스위치는 승인 절차를 대체하지 않는다.
+5. 적용 성공·수렴 확인 후 `@Byuntil`이 네 새 원본을 각각 SSM 값과 보호된 환경의 메모리에서 비교한다. OTP 암호화 key ID·key는
+   복구본까지 포함해 D-6 §7 방식으로 대조한다. MATCH 여부만 기록하고 불일치하거나 비교할 수 없으면 배포하지 않는다.
+   값·해시·비교 입력 또는 전체 config/inspect는 남기지 않는다.
+6. `main`에서 `image_sha`를 비운 정상 `workflow_dispatch`로 배포한다. 기존 호스트의 적용 자체는 앱을 재기동하지 않는다.
+   #390의 최종 설정 비교 방식으로 새 OTP 암호화 key ID·key가 반영됐는지 값 노출 없이 확인한다.
+   health와 최초 시드의 `created=true`, `otpEnrolled=true`를 확인하고, `@Byuntil`이 HTTPS에서 초기 비밀번호 → 새 OTP →
+   비밀번호 변경 → 로그아웃 → 새 비밀번호와 새 OTP 재로그인을 확인한다. 세션 쿠키는 `Secure` 유무만 확인한다.
+7. 인수와 후속 이슈를 기록한 다음 동결을 해제한다. `@Byuntil`은 #428 완료 후 14일 이내로 3단계 기한을 잡는다.
+   별도 이슈에서 시드를 비활성화하고, 비밀 입력·SSM 조회/IAM·실행 환경과 보관 세트의 사본 제거 순서를 승인받는다.
+   계정·OTP 암호화 key·감사 기록을 보존한다.
 
-이 단계에서는 시드를 켜지 않는다. 시드가 켜지면 비밀번호와 TOTP secret이 있는 운영자가 새로 만들어지므로
-후속 Issue의 전제 조건(HTTPS 적용, 평문 운영자 경로 차단 확인, TOTP secret 재발급)을 모두 충족한 뒤 상수를
-`true`로 바꾸는 PR로만 활성화한다.
+게시 전 검증 실패는 기존 실행 앱과 게시 파일을 보존한다. 게시 뒤 파일 복원이나 TLS 실패가 실행 앱·DB 복구를 뜻하지 않는다.
+수동 rollback은 검증된 이미지와 일치하는 보관 세트가 있을 때만 가능하다(pending 우선). rollback은 새 SSM 값을 읽지 않으며
+이미 생성된 계정·등록·세션을 취소하지 않는다. 운영자가 등록된 뒤에는 OTP 암호문을 읽지 못하게 하는 교체 전 key 세트로
+rollback하지 않는다. 새 key가 든 안전한 세트가 없으면 중단하고 새 key로 정상 배포하는 복구 경로를 검토한다.
 
-비밀 재등록 순서(TOTP secret 분실·노출 시). 반드시 이 순서를 지킨다.
+### TOTP secret 분실·노출 시 재등록(사람 전용)
 
-1. SSM의 TOTP secret을 새 값으로 바꾸기 위해 Environment secret을 갱신하고 `_version`을 올리는 승인된 변경을 적용한다.
-2. 정상 `workflow_dispatch`로 재배포해 새 값을 컨테이너에 주입한다.
-3. 그 다음에 DB의 저장된 secret을 비운다. DB부터 비우면 재기동 때 노출된 옛 secret이 자동으로 다시 등록된다.
-
-운영자 credential 행 자체를 지우지 않는다. 행을 지우면 알려진 초기 비밀번호로 운영자가 다시 만들어진다.
+1. `@Byuntil`이 대상 계정 하나와 등록 운영자의 신원을 확인하고 접근·배포·재기동을 통제한다. 로그인을 포함한 기존 인증·
+   OTP 대기 세션을 차단하거나 만료시킬 수 없으면 DB를 바꾸지 않는다. 이 절차는 시드가 켜진 2단계만 해당하며 OTP 암호화
+   key 유실·회전에는 적용하지 않는다.
+2. 새 TOTP 입력과 다음 버전의 별도 승인을 받아 보호 적용한 뒤 `image_sha` 공란으로 정상 재배포한다. 새 입력·시드 활성 상태를
+   실행 세트와 비공개 대조하고 기존 DB 등록이 유지되는지 확인한다. 옛 세트로 부팅하거나 rollback하는 경로를 차단한다.
+3. DB 변경 건별 승인과 보호된 백업·복구 가능성을 확인한다. 단일 트랜잭션에서 대상 credential을 잠그고 ID와 등록 상태를
+   확인한 뒤 그 행의 `otp_secret_ciphertext`, `otp_last_used_step`만 NULL로 한다. 정확히 1행일 때만 커밋한다.
+   상태 불일치나 0행·복수면 취소한다. credential 삭제, 다른 계정·비밀번호 해시·감사 기록 변경은 하지 않는다.
+4. 새 설정으로 통제된 재기동 후 `created=false`, `otpEnrolled=true`, 새 OTP 로그인과 다음 기동의 `false/false`를 확인한
+   뒤 접근을 복원한다. 실패 시 접근을 차단한 채 새 입력과 대상을 다시 확인한다. DB부터 비우거나 옛 세트·옛 등록을 복원하지 않는다.
 
 롤백은 위 Push 배포 롤백과 같은 경로를 쓴다. #397 병합 뒤에는 OTP key 설정을 제거하지 않는다.
 OTP key 파라미터를 삭제하려면 `prevent_destroy` 해제를 별도로 승인받는다.
