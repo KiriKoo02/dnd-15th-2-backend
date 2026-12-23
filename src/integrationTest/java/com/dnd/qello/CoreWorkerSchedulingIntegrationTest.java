@@ -17,6 +17,7 @@ import org.springframework.test.context.ActiveProfiles;
 import com.dnd.qello.scheduling.WorkerInstanceIdentity;
 import com.dnd.qello.scheduling.adapter.AccountWithdrawalSweepScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.DirectionMatchingScheduledAdapter;
+import com.dnd.qello.scheduling.adapter.LocationUsagePurgeSweepScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.NotificationFanOutScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.PushDeliveryDispatchScheduledAdapter;
 import com.dnd.qello.scheduling.adapter.RecipientExpirationSweepScheduledAdapter;
@@ -52,6 +53,7 @@ class CoreWorkerSchedulingIntegrationTest extends PostgisContainerIntegrationTes
 		assertThat(applicationContext.getBeansOfType(SkipConfirmationSweepScheduledAdapter.class)).isEmpty();
 		assertThat(applicationContext.getBeansOfType(PushDeliveryDispatchScheduledAdapter.class)).isEmpty();
 		assertThat(applicationContext.getBeansOfType(AccountWithdrawalSweepScheduledAdapter.class)).isEmpty();
+		assertThat(applicationContext.getBeansOfType(LocationUsagePurgeSweepScheduledAdapter.class)).isEmpty();
 	}
 }
 
@@ -86,5 +88,6 @@ class CoreWorkerSchedulingLocalProfileIntegrationTest extends PostgisContainerIn
 		assertThat(applicationContext.getBeansOfType(SkipConfirmationSweepScheduledAdapter.class)).isEmpty();
 		assertThat(applicationContext.getBeansOfType(PushDeliveryDispatchScheduledAdapter.class)).isEmpty();
 		assertThat(applicationContext.getBeansOfType(AccountWithdrawalSweepScheduledAdapter.class)).isEmpty();
+		assertThat(applicationContext.getBeansOfType(LocationUsagePurgeSweepScheduledAdapter.class)).isEmpty();
 	}
 }

@@ -67,6 +67,12 @@ qello:
         fixed-delay: PT1M
         batch-size: 500
         max-batches-per-run: 20
+      # #435: 좌표 파기와 독립적으로 중지할 수 있는 이용·제공사실 보관 만료 처리.
+      location-usage-purge-sweep:
+        enabled: ${QELLO_LOCATION_USAGE_PURGE_SWEEP_ENABLED:true}
+        fixed-delay: PT5M
+        batch-size: 500
+        max-batches-per-run: 10
   auth:
     # 인증 없이 열린 경로의 클라이언트 IP 단위 요청 한도(#315). 카운터는 인스턴스 메모리에 있어
     # 재시작하면 초기화된다. 앱 한 대가 프록시 없이 포트를 직접 노출한다는 전제의 값이다.

@@ -56,7 +56,8 @@ public class WorkerMetrics {
 																				"answer_moderation_verdict"), ACCOUNT_WITHDRAWAL_SWEEP(
 																						"account_withdrawal_sweep"), COORDINATE_PURGE_PRESENCE(
 																								"coordinate_purge_presence"), COORDINATE_PURGE_ORIGIN(
-																										"coordinate_purge_origin");
+																										"coordinate_purge_origin"), LOCATION_USAGE_PURGE_SWEEP(
+																												"location_usage_purge_sweep");
 
 		private final String tag;
 
