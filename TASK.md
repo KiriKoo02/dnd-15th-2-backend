@@ -1,51 +1,57 @@
-# GitHub Issue #426 Task Contract
+# GitHub Issue #428 Task Contract
 
-> Generated at: `2026-12-23T15:58:05+09:00`
+> Generated at: `2026-12-23T03:23:48+09:00`
 >
 > 이 파일은 현재 작업 브랜치의 계약이다. 저장소 전역 정책은 `AGENTS.md`를
 > 따른다.
 
 ## Work gate
 
-- Title: `Tomcat·httpclient5 보안 패치 버전 고정과 Spring 예외 등록`
-- GitHub Issue: `#426`
-- Branch: `fix/gh-426-dependency-patch`
-- Base branch: `main` (분기 시 `origin/main` `469d4611`)
-- Project: Qello Backend Roadmap #141 · In Progress
-- 착수와 범위 확대(2026-12-23 새로 검출된 2종 포함) 승인: 2026-12-23T15:58:38+09:00 Byuntil
-- 예외 등록은 PR에서 사람이 최종 검토한다. 이 계약은 예외의 승인 증거가 아니다.
+- Title: `test-server 운영자 시드 활성화와 TOTP secret 재발급(D-9 2단계)`
+- GitHub Issue: `#428`
+- Branch: `infra/gh-428-operator-seed-activation`
+- Base branch: `main`
+- Project: Qello Backend Roadmap #141 · P1 · In Progress · Infrastructure · Sprint 미지정
+- 이슈·범위 승인: 2026-12-23 Byuntil
+- DESIGN-ID: `D-11` · Terraform · 설계 상태 `APPROVED_FOR_BUILD` — `docs/reports/infrastructure/gh-428-D-11.md`, Byuntil 발언 `"D-11 추천안으로 승인"` (2026-12-23T13:22:40+09:00)
+- 상위 설계: D-9(`docs/reports/infrastructure/gh-400-D-9.md`) H-4의 2단계
+- 담당 변경: D-9 H-7의 TOTP 등록 운영자와 후속 이슈 담당을 `@tkv00`에서 `@Byuntil`로 바꾼다(2026-12-23 Byuntil 승인). 새 TOTP secret의 복구본 보관과 분실·노출 때의 DB 재등록 작업도 Byuntil이 맡는다. DB 작업은 실행할 때마다 별도 승인을 받는다.
+- OTP 암호화 key 교체(D-11 개정 1): Byuntil이 `"승인"`으로 범위 추가를 승인했다(2026-12-23T13:41:23+09:00). 새 원본·복구본·SSM은 시드 활성화 배포 전에 사람이 대조한다. 이 key의 복구본 보관 담당은 @tkv00에서 Byuntil로 바꾼다(2026-12-23 Byuntil 결정).
+- 테스트 계획 승인 상태: `APPROVED` — `TEST-PLAN-GH-428-OPERATOR-SEED-ACTIVATION`, Byuntil 발언 `"#428 테스트 계획 승인"` (2026-12-23T13:33:33+09:00). 구현·시험은 별도 터미널의 실행 에이전트, 독립 검증은 오케스트레이터 세션이 맡는다. 계획 §9의 파일 6개와 보고서 2개만 수정한다.
 
 ## Objective
 
-Dependency Scan의 차단 5건(취약점 4종)을 패치 버전 고정과 기한부 예외로 해소하고, 각 취약점이 Qello에 노출되는지 기록한다.
+D-9 2단계에 따라 test-server에 운영자 한 명을 시드로 만들고, 재발급한 TOTP secret으로 OTP를 등록할 수 있게 한다.
 
 ## Scope
 
-- `build.gradle`: `tomcat.version` 10.1.62(CVE-2026-118028), httpclient5 5.6.4(CVE-2026-71290, CVE-2026-64607) 고정. 제거 조건 주석 포함
-- `config/security/dependency-exceptions.json`: 현재 계열에 공개 수정판이 없는 3개 항목을 2027-01-06까지 등록(추적 이슈 #408)
-  - GHSA-qrf8-rpgm-gx6r: `spring-boot-actuator-autoconfigure`, `spring-boot-autoconfigure` 3.5.16
-  - GHSA-53cv-4frm-9p27: `spring-web` 6.2.19
-- `docs/security/dependency-scan.md`: 예외 목록과 노출 판단 갱신
+- `operator_seed_totp_secret_version`의 1 고정 제한 변경과 version 상향
+- 초기 비밀번호 재발급: `operator_seed_password_version`도 같은 방식으로 올린다(D-11 승인으로 범위에 추가)
+- OTP 암호화 key 교체: `operator_otp_current_key_id_version`, `operator_otp_current_key_base64_version`도 1에서 2로 올린다(D-11 개정 1). 등록된 운영자가 0명일 때만 적용한다.
+- 배포 runtime 상수 `QELLO_AUTH_OPERATOR_SEED_ENABLED`를 `true`로 변경
+- TOTP secret 분실·노출 때의 DB 재등록 절차 정의와 합성 값 시험(SEC-D9-04)
+- 배포 fixture 테스트와 `infra/environments/dev/test-server/README.md` 갱신
 
 ## Explicit exclusions
 
-- Spring Boot 4·Spring Framework 7 이전(#408), 기존 spring-webmvc 예외의 연장
-- 차단 기준 미만 경고(commons-lang3, log4j-api, spring-web CVE-2026-59281)
-- 스캔 정책·스크립트·workflow 변경, 애플리케이션 코드와 테스트 변경
+- 3단계 시드 비활성화, 비밀 파라미터 제거(완료 후 14일 이내 별도 이슈)
+- 운영자 등록 뒤의 OTP key 회전과 previous 슬롯, 운영(prod) 환경
+- IAM 권한과 조회 대상 파라미터 확대
+- 실제 비밀값 생성·등록·조회. 사람이 직접 한다.
 - 인프라 apply, 배포, 프로덕션 변경은 별도 승인 없이는 실행하지 않는다.
 - Secret, 계정 식별자, 토큰, `.env` 값은 기록하지 않는다.
 
 ## Ownership
 
-| Area | Owner | Required review |
-| --- | --- | --- |
-| 작업 계약, 독립 검토 | 오케스트레이터(Claude 세션) | 사람 승인 |
-| 구현·로컬 검증 | 터미널 `omo-426-impl` | 독립 검증, PR 리뷰 |
-| 예외 위험 수용, 병합 | Byuntil | PR |
+| Area | Files | Owner | Required review |
+| --- | --- | --- | --- |
+| 작업 계약 | `TASK.md` | 오케스트레이터(Claude 세션) | 사용자 승인 |
+| 설계 보고서 | `docs/reports/infrastructure/gh-428-D-11.md` | 설계 터미널 `omo-428-plan` | 사용자 설계 승인 |
+| 구현·테스트 파일 | 설계에서 확정 | 설계 승인 뒤 지정 | 독립 리뷰(Claude 세션) + PR 승인 |
 
 ## Existing user-owned changes
 
-- 작업 시작 시 `git status --short` 결과: 비어 있음(새 worktree).
+- 작업 시작 시 `git status --short` 결과: 비어 있음(`origin/main` `469d4611`에서 분기한 새 worktree).
 
 ## Validation
 
@@ -53,13 +59,17 @@ Dependency Scan의 차단 5건(취약점 4종)을 패치 버전 고정과 기한
 ./harness check
 ./harness pr-ready --project-tests
 npm run hooks:validate
-python3 scripts/test-dependency-scan.py
+terraform fmt -check -recursive
+terraform init -backend=false
+terraform validate
 git diff --check
 ```
 
 ## Completion criteria
 
-- 해석된 `runtimeClasspath`에서 tomcat-embed 계열 10.1.62, httpclient5 5.6.4 이상을 확인한다.
-- Dependency Scan이 차단 0건이다.
-- `./harness pr-ready --project-tests`가 통과한다.
-- 4종 취약점의 노출 여부와 근거를 PR에 기록한다.
+- 설계 상태가 `APPROVED_FOR_BUILD`이고 사람의 승인 증거가 있다.
+- IAM 권한과 조회 대상 파라미터가 늘지 않는다.
+- 정적 검사와 배포 fixture 테스트가 통과한다.
+- 사람이 실행한 plan에 인스턴스 교체·삭제가 없다.
+- #427 배포 뒤 보호된 workflow로 적용하고, HTTPS에서 OTP 로그인과 비밀번호 변경에 성공한다.
+- 3단계 이슈를 만들고 기한을 정한다.
