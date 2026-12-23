@@ -149,16 +149,23 @@ variable "db_password_version" {
   default     = 1
 }
 
+# D-12 A: 서명 키를 저장 plan에 남기지 않고 보호된 실행에서만 전달한다.
 variable "auth_token_secret" {
-  description = "QELLO_AUTH_ACCESS_TOKEN_SECRET 값. 커밋된 파일에 값을 남기지 않고 apply 시점에만 제공한다."
+  description = "QELLO_AUTH_ACCESS_TOKEN_SECRET 값. 보호된 입력 경로로만 제공한다."
   type        = string
   sensitive   = true
+  ephemeral   = true
 }
 
 variable "auth_token_secret_version" {
-  description = "auth_token_secret 값을 갱신할 때 증가시키는 버전 번호(value_wo_version 요구사항)."
+  description = "D-12 A에서 승인된 auth_token_secret의 value_wo_version."
   type        = number
-  default     = 1
+  default     = 2
+
+  validation {
+    condition     = var.auth_token_secret_version == 2
+    error_message = "auth_token_secret_version은 D-12 A에서 2만 허용한다."
+  }
 }
 
 # D-5: sensitive만으로는 plan 입력 보존을 막지 못하므로 새 비밀은 ephemeral로 제한한다.
@@ -242,13 +249,13 @@ variable "push_fcm_credential_json" {
 }
 
 variable "push_fcm_credential_json_version" {
-  description = "push_fcm_credential_json 갱신 시 증가시키는 value_wo_version."
+  description = "D-12 A에서 승인된 push_fcm_credential_json의 value_wo_version."
   type        = number
-  default     = 1
+  default     = 2
 
   validation {
-    condition     = var.push_fcm_credential_json_version > 0 && floor(var.push_fcm_credential_json_version) == var.push_fcm_credential_json_version
-    error_message = "push_fcm_credential_json_version은 양의 정수여야 한다."
+    condition     = var.push_fcm_credential_json_version == 2
+    error_message = "push_fcm_credential_json_version은 D-12 A에서 2만 허용한다."
   }
 }
 
