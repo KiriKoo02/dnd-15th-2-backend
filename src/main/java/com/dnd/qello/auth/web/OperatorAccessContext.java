@@ -68,6 +68,12 @@ public final class OperatorAccessContext {
 		return authentication != null && hasAnyAuthority(authentication, Set.of(OTP_PENDING_AUTHORITY));
 	}
 
+	// 비밀번호·OTP·비밀번호 변경 요건을 모두 통과한 정상 운영자 세션인지(#427).
+	static boolean isFullOperatorSession() {
+		Authentication authentication = authenticated();
+		return authentication != null && hasAnyAuthority(authentication, Set.of(OPERATOR_AUTHORITY));
+	}
+
 	private static Authentication authenticated() {
 		Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
 		if (authentication == null || !authentication.isAuthenticated()

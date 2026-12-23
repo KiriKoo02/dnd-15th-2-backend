@@ -19,6 +19,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -43,6 +44,8 @@ public class SecurityConfiguration {
 
 	public static final String ADMIN_PATH = "/admin/**";
 	public static final String LOGIN_PATH = "/admin/login";
+	public static final String LOGIN_STYLESHEET_PATH = "/admin/login/login.css";
+	public static final String LOGIN_SCRIPT_PATH = "/admin/login/login.js";
 	public static final String LOGOUT_PATH = "/admin/logout";
 	public static final String PASSWORD_PATH = "/admin/password";
 	public static final String OTP_PATH = "/admin/otp";
@@ -53,6 +56,12 @@ public class SecurityConfiguration {
 	public static final String DEVICE_TOKEN_PATH = "/api/v1/auth/token";
 	public static final String API_DOCS_PATH = "/v3/api-docs";
 	public static final String API_DOCS_SUBPATH = "/v3/api-docs/**";
+
+	// 백오피스 화면·API 공통 보안 헤더(#427). inline script/style, 외부 CDN, iframe 삽입을 금지한다.
+	private static final String BACKOFFICE_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; "
+			+ "img-src 'self'; connect-src 'self'; form-action 'self'; "
+			+ "frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
+	private static final String BACKOFFICE_PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()";
 
 	// 운영자 세션의 권한. 비밀번호만 통과하면 OPERATOR_OTP_PENDING(#377), OTP까지 통과하면 OPERATOR 또는
 	// 비밀번호를
@@ -143,10 +152,20 @@ public class SecurityConfiguration {
 				.csrf(csrf -> csrf
 						// 브라우저 클라이언트가 토큰을 읽어 헤더로 돌려보낼 수 있어야 한다.
 						.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse()))
+				.headers(headers -> headers
+						.contentSecurityPolicy(csp -> csp.policyDirectives(BACKOFFICE_CSP))
+						.referrerPolicy(referrer -> referrer.policy(ReferrerPolicy.NO_REFERRER))
+						.permissionsPolicyHeader(permissions -> permissions.policy(BACKOFFICE_PERMISSIONS_POLICY))
+						.frameOptions(frame -> frame.deny())
+						.contentTypeOptions(Customizer.withDefaults())
+						.cacheControl(Customizer.withDefaults()))
 				.authorizeHttpRequests(requests -> requests
 						// 로그인 POST에도 CSRF를 적용하므로(login CSRF 방어) 토큰을 받아갈 GET이
 						// 인증 없이 열려 있어야 한다. 이 둘이 세트다.
 						.requestMatchers(HttpMethod.GET, CSRF_PATH).permitAll()
+						// 로그인 화면 HTML과 전용 정적 자산 2종만 정확 일치로 연다(#427). 와일드카드로 넓히지 않는다.
+						.requestMatchers(HttpMethod.GET, LOGIN_PATH, LOGIN_STYLESHEET_PATH, LOGIN_SCRIPT_PATH)
+						.permitAll()
 						.requestMatchers(HttpMethod.POST, LOGIN_PATH).permitAll()
 						// OTP 검증은 비밀번호만 통과한 세션 전용이다(#377). 이미 OTP를 통과한 세션이 다시 부를 일은 없다.
 						.requestMatchers(HttpMethod.POST, OTP_PATH).hasRole(OTP_PENDING_ROLE)
@@ -242,13 +261,17 @@ public class SecurityConfiguration {
 
 	// 운영자 API 호출 접근 기록(#375). 세션 기반 두 체인에만 넣는다. SecurityContextHolderFilter 바로
 	// 뒤에 둬서 세션의 인증 정보를 읽을 수 있고, CsrfFilter가 거절한 인증된 요청도 남긴다. 로그인·OTP 검증·로그아웃은
-	// 판정 결과와 함께 따로 남기고(OTP는 #377) CSRF 발급은 상태를 바꾸지 않으므로 네 요청은 뺀다.
+	// 판정 결과와 함께 따로 남기고(OTP는 #377), CSRF 발급과 로그인 화면·정적 자산 GET(#427)은 상태를 바꾸는
+	// 운영자 API 호출이 아니므로 뺀다.
 	private OperatorAccessLogFilter operatorAccessLogFilter() {
 		return new OperatorAccessLogFilter(operatorAccessLogRecorder, clock, Set.of(
 				OperatorAccessLogFilter.endpoint(HttpMethod.POST.name(), LOGIN_PATH),
 				OperatorAccessLogFilter.endpoint(HttpMethod.POST.name(), OTP_PATH),
 				OperatorAccessLogFilter.endpoint(HttpMethod.POST.name(), LOGOUT_PATH),
-				OperatorAccessLogFilter.endpoint(HttpMethod.GET.name(), CSRF_PATH)));
+				OperatorAccessLogFilter.endpoint(HttpMethod.GET.name(), CSRF_PATH),
+				OperatorAccessLogFilter.endpoint(HttpMethod.GET.name(), LOGIN_PATH),
+				OperatorAccessLogFilter.endpoint(HttpMethod.GET.name(), LOGIN_STYLESHEET_PATH),
+				OperatorAccessLogFilter.endpoint(HttpMethod.GET.name(), LOGIN_SCRIPT_PATH)));
 	}
 
 	// 두 체인 어디에도 속하지 않는 경로. 매칭되는 체인이 없으면 Spring Security가
