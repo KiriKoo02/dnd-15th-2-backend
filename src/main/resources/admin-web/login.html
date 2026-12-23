@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<meta name="robots" content="noindex, nofollow">
+	<title>Qello 백오피스 — 운영자 인증</title>
+	<link rel="stylesheet" href="/admin/login/login.css">
+	<script src="/admin/login/login.js" defer></script>
+</head>
+<body data-initial-state="{{INITIAL_STATE}}" data-password-max-age-days="{{PASSWORD_MAX_AGE_DAYS}}">
+	<div class="page-shell">
+		<header class="brand-header">
+			<div class="brand-mark" aria-hidden="true">Q</div>
+			<div class="brand-text">
+				<span class="brand-name">Qello 백오피스</span>
+				<span class="brand-subtitle">운영자 인증 포털</span>
+			</div>
+		</header>
+
+		<main class="auth-layout">
+			<section class="auth-card" aria-label="운영자 인증 단계">
+				<ol class="stepper" aria-label="인증 진행 단계">
+					<li id="step-indicator-login" class="step-item" data-step="login">
+						<span class="step-num">1</span>
+						<span class="step-label">아이디·비밀번호</span>
+					</li>
+					<li id="step-indicator-otp" class="step-item" data-step="otp">
+						<span class="step-num">2</span>
+						<span class="step-label">2차 인증(OTP)</span>
+					</li>
+					<li id="step-indicator-password" class="step-item" data-step="password">
+						<span class="step-num">3</span>
+						<span class="step-label">비밀번호·완료</span>
+					</li>
+				</ol>
+
+				<div id="status-banner" class="banner banner-info" role="status" aria-live="polite" hidden></div>
+				<div id="error-banner" class="banner banner-error" role="alert" aria-live="assertive" hidden></div>
+				<div id="csrf-retry-row" class="inline-action-row" hidden>
+					<button id="csrf-retry-button" type="button" class="btn btn-secondary btn-sm">보안 토큰 다시 불러오기</button>
+				</div>
+
+				<section id="view-login" class="auth-view" aria-labelledby="heading-login">
+					<div class="view-header">
+						<h1 id="heading-login" class="view-title">운영자 로그인</h1>
+						<p class="view-desc">부여받은 운영자 아이디와 비밀번호를 입력해 주세요. 비밀번호 확인 후 2차 인증(OTP) 단계로 이동합니다.</p>
+					</div>
+
+					<form id="login-form" class="auth-form" method="post" novalidate>
+						<div class="field-group">
+							<label for="login-id" class="field-label">운영자 아이디</label>
+							<input id="login-id" class="field-input" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="50" required placeholder="아이디를 입력해 주세요">
+						</div>
+
+						<div class="field-group">
+							<label for="login-password" class="field-label">비밀번호</label>
+							<input id="login-password" class="field-input" type="password" autocomplete="current-password" maxlength="72" required placeholder="비밀번호를 입력해 주세요">
+						</div>
+
+						<div class="form-actions">
+							<button id="login-submit" type="submit" class="btn btn-primary btn-full">로그인</button>
+						</div>
+					</form>
+				</section>
+
+				<section id="view-otp" class="auth-view" aria-labelledby="heading-otp" hidden>
+					<div class="view-header">
+						<span class="stage-badge">1차 인증 완료</span>
+						<h1 id="heading-otp" class="view-title">2차 인증(OTP)</h1>
+						<p class="view-desc">인증 앱(TOTP)에 표시된 6자리 숫자 코드를 입력해 주세요. 코드는 30초마다 갱신되며 이미 사용한 코드는 다시 사용할 수 없습니다.</p>
+					</div>
+
+					<form id="otp-form" class="auth-form" method="post" novalidate>
+						<div class="field-group">
+							<label for="otp-code" class="field-label">인증 코드 (6자리 숫자)</label>
+							<input id="otp-code" class="field-input field-input-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required placeholder="000000">
+						</div>
+
+						<div class="form-actions">
+							<button id="otp-submit" type="submit" class="btn btn-primary btn-full">인증 코드 확인</button>
+							<button id="otp-logout" type="button" class="btn btn-secondary btn-full">로그아웃</button>
+						</div>
+					</form>
+				</section>
+
+				<section id="view-password" class="auth-view" aria-labelledby="heading-password" hidden>
+					<div class="view-header">
+						<span id="password-stage-badge" class="stage-badge stage-badge-warn">비밀번호 변경 필요</span>
+						<h1 id="heading-password" class="view-title">비밀번호 변경</h1>
+						<p id="password-required-desc" class="view-desc">초기 비밀번호이거나 {{PASSWORD_MAX_AGE_DAYS}}일 변경 주기가 지나 비밀번호를 변경해야 합니다. 변경을 마칠 때까지 다른 운영자 기능을 이용할 수 없습니다.</p>
+						<p id="password-voluntary-desc" class="view-desc" hidden>현재 비밀번호를 확인한 뒤 새 비밀번호로 변경합니다. 변경이 완료되면 세션이 안전하게 갱신됩니다.</p>
+					</div>
+
+					<form id="password-form" class="auth-form" method="post" novalidate>
+						<div class="field-group">
+							<label for="current-password" class="field-label">현재 비밀번호</label>
+							<input id="current-password" class="field-input" type="password" autocomplete="current-password" maxlength="72" required placeholder="현재 비밀번호를 입력해 주세요">
+						</div>
+
+						<div class="field-group">
+							<label for="new-password" class="field-label">새 비밀번호</label>
+							<input id="new-password" class="field-input" type="password" autocomplete="new-password" maxlength="72" required placeholder="새 비밀번호를 입력해 주세요">
+						</div>
+
+						<div class="field-group">
+							<label for="confirm-password" class="field-label">새 비밀번호 확인</label>
+							<input id="confirm-password" class="field-input" type="password" autocomplete="new-password" maxlength="72" required placeholder="새 비밀번호를 한 번 더 입력해 주세요">
+						</div>
+
+						<ul class="rule-checklist" aria-label="새 비밀번호 입력 확인">
+							<li id="check-ascii" class="rule-check-item">공백을 포함한 영문·숫자·ASCII 특수문자 사용 (최대 72자)</li>
+							<li id="check-complexity" class="rule-check-item">2종류 이상 조합 10자 이상 또는 3종류 이상 조합 8자 이상</li>
+							<li id="check-match" class="rule-check-item">새 비밀번호 확인과 일치</li>
+						</ul>
+
+						<div class="form-actions">
+							<button id="password-submit" type="submit" class="btn btn-primary btn-full">비밀번호 변경</button>
+							<button id="password-cancel" type="button" class="btn btn-ghost btn-full" hidden>완료 화면으로 돌아가기</button>
+							<button id="password-logout" type="button" class="btn btn-secondary btn-full">로그아웃</button>
+						</div>
+					</form>
+				</section>
+
+				<section id="view-done" class="auth-view" aria-labelledby="heading-done" hidden>
+					<div class="view-header">
+						<span class="stage-badge stage-badge-ok">인증 완료</span>
+						<h1 id="heading-done" class="view-title">로그인 완료</h1>
+						<p class="view-desc">운영자 1차 비밀번호 확인과 2차 인증(OTP)을 모두 마쳤습니다. 현재 브라우저 세션으로 운영자 권한이 활성화되어 있습니다.</p>
+					</div>
+
+					<dl class="session-summary">
+						<div class="summary-row">
+							<dt>인증 상태</dt>
+							<dd>운영자 인증 완료 (2차 인증 통과)</dd>
+						</div>
+						<div class="summary-row">
+							<dt>세션 유효 시간</dt>
+							<dd>미사용 8시간 · 로그인 기준 최대 12시간</dd>
+						</div>
+						<div class="summary-row">
+							<dt>비밀번호 변경 주기</dt>
+							<dd>마지막 변경 후 {{PASSWORD_MAX_AGE_DAYS}}일마다 변경 필요</dd>
+						</div>
+					</dl>
+
+					<div class="form-actions">
+						<button id="open-password-change" type="button" class="btn btn-primary btn-full">비밀번호 변경</button>
+						<button id="done-logout" type="button" class="btn btn-secondary btn-full">로그아웃</button>
+					</div>
+				</section>
+			</section>
+
+			<aside class="policy-card" aria-labelledby="policy-heading">
+				<h2 id="policy-heading" class="policy-title">운영자 보안 정책 안내</h2>
+
+				<div class="policy-block">
+					<h3 class="policy-subtitle">2차 인증(OTP) 및 계정 잠금</h3>
+					<ul class="policy-list">
+						<li>모든 운영자 로그인은 비밀번호 확인 후 인증 앱(TOTP 6자리) 2차 인증을 필수로 거칩니다.</li>
+						<li>비밀번호·OTP·현재 비밀번호 확인에 <strong>연속 5회 실패하면 계정이 15분간 잠깁니다.</strong></li>
+						<li>동일 IP에서 짧은 시간에 로그인 요청이 과도하면 일시적으로 요청이 제한됩니다.</li>
+					</ul>
+				</div>
+
+				<div class="policy-block">
+					<h3 class="policy-subtitle">비밀번호 작성 규칙</h3>
+					<ul class="policy-list">
+						<li>영문 대문자, 소문자, 숫자, 특수문자(공백 포함 ASCII 출력 문자)만 사용할 수 있습니다.</li>
+						<li><strong>2종류 이상 조합 시 10자 이상</strong>, <strong>3종류 이상 조합 시 8자 이상</strong>, 최대 72자까지 설정합니다.</li>
+						<li>로그인 아이디(대소문자 구분 없음) 및 현재 비밀번호와 같은 값은 사용할 수 없습니다.</li>
+					</ul>
+				</div>
+
+				<div class="policy-block">
+					<h3 class="policy-subtitle">정기 변경 주기 및 세션 보호</h3>
+					<ul class="policy-list">
+						<li>초기 발급 비밀번호는 첫 로그인 시 즉시 변경해야 하며, 이후 <strong>{{PASSWORD_MAX_AGE_DAYS}}일마다 변경</strong>해야 합니다.</li>
+						<li>세션은 미사용 8시간 또는 로그인 기준 최대 12시간이 지나면 자동으로 만료됩니다.</li>
+						<li>공용 환경에서는 업무 종료 후 반드시 로그아웃해 주세요.</li>
+					</ul>
+				</div>
+			</aside>
+		</main>
+	</div>
+</body>
+</html>
