@@ -1,0 +1,28 @@
+[Unit]
+Description=Renew isolated API certificate and verify Caddy rotation
+Wants=network-online.target
+After=network-online.target docker.service time-sync.target
+RequiresMountsFor=/data/caddy/api-tls /opt/qello/.runtime
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+StateDirectory=qello-cert
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/qello-cert
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RuntimeDirectory=qello-cert
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
+NoNewPrivileges=true
+ReadWritePaths=/data/caddy/api-tls /opt/qello/.runtime
+TimeoutStartSec=20min
+StandardOutput=null
+StandardError=null
+ExecStartPre=/usr/bin/python3 -I /opt/qello-cert/deploy_hook.py preflight
+ExecStart=/usr/bin/certbot renew --cert-name qello-api --non-interactive --quiet --no-directory-hooks --no-random-sleep-on-renew --config-dir /var/lib/qello-cert/config --work-dir /run/qello-cert/work --logs-dir /run/qello-cert/logs --manual-auth-hook "/usr/bin/python3 -I /opt/qello-cert/certbot_hook.py auth" --manual-cleanup-hook "/usr/bin/python3 -I /opt/qello-cert/certbot_hook.py cleanup"
+ExecStart=/usr/bin/python3 -I /opt/qello-cert/deploy_hook.py sync
