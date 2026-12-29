@@ -1,28 +1,28 @@
-# GitHub Issue #458 Task Contract
+# GitHub Issue #460 Task Contract
 
-> Generated at: `2026-12-29T17:02:22+09:00`
+> Generated at: `2026-12-29T18:59:44+09:00`
 >
 > 이 파일은 현재 작업 브랜치의 계약이다. 저장소 전역 정책은 `AGENTS.md`를
 > 따른다.
 
 ## Work gate
 
-- Title: `전용 API 호스트 병행 구성과 TLS 전환 전 안전 검사 구현`
-- GitHub Issue: `#458`
-- Branch: `infra/gh-458-api-dual-host`
+- Title: `기존 연결을 유지하는 Caddy 파일 마운트 복구와 재발 방지 설계`
+- GitHub Issue: `#460`
+- Branch: `infra/gh-460-caddy-mount-recovery`
 - Base branch: `main`
 
 ## Objective
 
-- 기존 API 호스트를 유지하며 전용 호스트 병행 구성을 안전하게 준비한다.
+- 기존 HTTPS 연결을 유지할 수 있는 마운트 복구 조건을 정리한다.
 
 ## Scope
 
-- DESIGN-GH-458-DUAL (상위 DESIGN-GH-456-API), TEST-PLAN-GH-458-TLS. 2026-12-29 사용자 승인에 따라 런타임의 병행 준비 검사, 구성 보존, 격리 검증만 구현한다.
+- DESIGN-GH-460-MOUNT, 합성 호스트 격리 검증과 보안·비용 검토.
 
 ## Explicit exclusions
 
-- 서버 적용·실제 인증서 발급, 전환 명령 실행, 리소스·권한·DNS·클라이언트 변경, 구주소 해제
+- 서버·인프라·DNS·인증서·배포·앱 변경, 실제 전환, 재시작과 구현.
 - 인프라 apply, 배포, 프로덕션 변경은 별도 승인 없이는 실행하지 않는다.
 - Secret, 계정 식별자, 토큰, `.env` 값은 기록하지 않는다.
 
@@ -30,20 +30,20 @@
 
 | Area | Owner | Required review |
 | --- | --- | --- |
-| 런타임·통합 시험·보고서 | 인프라 실행자 및 시험 실행자 | 독립 검증 및 사람 리뷰 |
+| 복구 설계와 격리 관찰 | 설계 담당 | 독립 보안·비용 검토와 사람 승인 |
 
 ## Existing user-owned changes
 
-- 기존 작업 트리의 변경을 보존하고 전용 작업 트리의 깨끗한 브랜치에서 시작했다.
+- 깨끗한 전용 작업 트리에서 시작했으며 기존 작업은 보존했다.
 
 ## Validation
 
 ```bash
-./harness check
-./harness pr-ready --project-tests
 git diff --check
 ```
 
+합성 TLS 연결 분기·복귀 관찰과 문서 검사만 수행한다. 사용자 요청으로 중복 로컬 전체 시험은 생략하며 프로젝트 검사는 GitHub CI에서 수행한다.
+
 ## Completion criteria
 
-- 격리 시험과 기존 회귀 검사 후 실제 전환 차단 사유와 남은 위험을 보고한다.
+- 원인, 재발 방지, 격리 관찰, 중단·복귀 기준 및 미확정 사항을 기록한다.
