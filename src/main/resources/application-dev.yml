@@ -160,12 +160,15 @@ qello:
     service:
       - version: dev-v1
         effective-at: "2026-12-10T00:00:00+09:00"
+        url: "https://qello.co.kr/policies/service/"
     privacy:
       - version: dev-v1
         effective-at: "2026-12-10T00:00:00+09:00"
+        url: "https://qello.co.kr/policies/privacy/"
     location:
       - version: dev-v1
         effective-at: "2026-12-10T00:00:00+09:00"
+        url: "https://qello.co.kr/policies/location/"
   location:
     collection:
       # dev 테스트 서버는 테스트 기기 좌표로 기능을 검증하는 비운영 환경이라 게이트를 켠다.
