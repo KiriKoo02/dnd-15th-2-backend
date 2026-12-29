@@ -3,6 +3,7 @@
  * Source scenario: TEST-PLAN-DIRECTION-MATCHING-VERTICAL-FLOW-INT-001 through INT-005
  * Source scenario: TEST-PLAN-GH-137-DIRECTION-POST-MODERATION (release fixture and filter_job_status_history cleanup, added 2026-10-07T22:14:59+09:00)
  * Source scenario: TEST-PLAN-GH-350-SHARE-SPRING-CONTEXT-INT-001 (base와 중복된 컨텍스트 폐기 선언 제거, added 2026-10-10T15:19:46+09:00)
+ * Source scenario: TEST-PLAN-GH-452-PRESENCE-COUNTRY-INT-003, INT-004 (added 2026-12-29T15:39:05+09:00)
  */
 package com.dnd.qello;
 
@@ -38,10 +39,12 @@ import com.dnd.qello.direction.service.DirectionPresenceService;
 import com.dnd.qello.direction.sweep.RecipientExpirationSweepWorker;
 import com.dnd.qello.direction.sweep.SkipConfirmationSweepWorker;
 import com.dnd.qello.direction.sweep.SweepBatchResult;
+import com.dnd.qello.feed.service.FeedInteractionApplicationService;
 import com.dnd.qello.feed.service.InboxApplicationService;
 import com.dnd.qello.feed.view.InboxCategory;
 import com.dnd.qello.feed.view.InboxDetail;
 import com.dnd.qello.feed.view.InboxListing;
+import com.dnd.qello.feed.view.SentPostFilter;
 import com.dnd.qello.filtering.domain.FilterVerdict;
 import com.dnd.qello.filtering.domain.OperatorReason;
 import com.dnd.qello.filtering.moderation.AnswerModerationEventPayloadsTestSupport;
@@ -99,6 +102,8 @@ class DirectionMatchingVerticalFlowIntegrationTest extends PostgisContainerInteg
 	@Autowired
 	private InboxApplicationService inboxApplicationService;
 	@Autowired
+	private FeedInteractionApplicationService feedApplicationService;
+	@Autowired
 	private AnswerSubmissionApplicationService answerApplicationService;
 	@Autowired
 	private RecipientExpirationSweepWorker expirationSweepWorker;
@@ -125,10 +130,9 @@ class DirectionMatchingVerticalFlowIntegrationTest extends PostgisContainerInteg
 		jdbc.update("DELETE FROM notification");
 		jdbc.update("DELETE FROM outbox_event");
 		jdbc.update("DELETE FROM user_block");
-		jdbc.update(
-				"DELETE FROM media_attachment WHERE answer_id IN (SELECT id FROM answer WHERE coarse_region_code = ?)",
-				REGION);
-		jdbc.update("DELETE FROM answer WHERE coarse_region_code = ?", REGION);
+		// #452: 답변의 지역은 계정의 REGION이 아니라 위치로 찾은 국가다.
+		jdbc.update("DELETE FROM media_attachment WHERE answer_id IS NOT NULL");
+		jdbc.update("DELETE FROM answer");
 		// #137: 질문글 제출도 job 상태 이력을 남기므로 FK 순서대로 이력을 먼저 지운다.
 		jdbc.update("DELETE FROM filter_job_status_history");
 		jdbc.update("DELETE FROM filter_job");
@@ -301,6 +305,76 @@ class DirectionMatchingVerticalFlowIntegrationTest extends PostgisContainerInteg
 				.doesNotContain("latitude").doesNotContain("longitude").doesNotContain("position");
 	}
 
+	@Test
+	@DisplayName("뉴욕에서 보낸 질문은 US, 도쿄에서 받은 사람의 답변은 JP로 피드에 표시된다")
+	void showsCountryOfLocationInFeeds() {
+		long senderId = account("country-sender");
+		long recipientId = account("country-recipient");
+		long questionId = activeQuestion(senderId);
+		updatePresence(senderId, 40.7580, -73.9855);
+		updatePresence(recipientId, 35.6812, 139.7671);
+
+		// 뉴욕에서 도쿄는 북서쪽이다.
+		long postId = submit(senderId, "country-submit", questionId, "NW");
+		jdbc.update("UPDATE direction_post SET moderation_status = 'PASSED' WHERE id = ?", postId);
+		assertThat(matchingWorker.processBatch(new DirectionMatchingWorker.BatchCommand(10, "country-matching",
+				NOW.plusSeconds(30), NOW.plusSeconds(90), RETRY_POLICY)).outcomes())
+				.containsExactly(DirectionMatchingWorker.Outcome.PROCESSED);
+		clock.setInstant(NOW.plusSeconds(120));
+
+		assertThat(inboxApplicationService.list(recipientId, InboxCategory.UNANSWERED, null).cards())
+				.singleElement().satisfies(card -> assertThat(card.senderCoarseRegionCode()).isEqualTo("US"));
+		assertThat(feedApplicationService.listSentPosts(senderId, SentPostFilter.ALL, null, null, 20))
+				.singleElement().satisfies(card -> assertThat(card.coarseRegionCode()).isEqualTo("US"));
+
+		long postRecipientId = jdbc.queryForObject("SELECT id FROM post_recipient WHERE post_id = ?", Long.class,
+				postId);
+		inboxApplicationService.detail(recipientId, postRecipientId);
+		promotedRelease(senderId);
+		Answer answer = answerApplicationService.submit(recipientId, "country-answer", postRecipientId, "도쿄 답변",
+				List.of());
+		long filterJobId = jdbc.queryForObject(
+				"SELECT id FROM filter_job WHERE target_type = 'ANSWER' AND target_id = ?", Long.class,
+				answer.getId());
+		seedVerdictReady(filterJobId, answer.getId(), FilterVerdict.ALLOW, "country");
+		assertThat(verdictWorker.processBatch(new AnswerModerationVerdictWorker.BatchCommand(10, "country-verdict",
+				NOW.plusSeconds(120), NOW.plusSeconds(180))).outcomes())
+				.containsExactly(AnswerModerationVerdictWorker.Outcome.RESOLVED);
+		clock.setInstant(NOW.plusSeconds(180));
+
+		assertThat(feedApplicationService.answers(senderId, postId, null, null, 20))
+				.singleElement().satisfies(card -> assertThat(card.authorCoarseRegionCode()).isEqualTo("JP"));
+	}
+
+	@Test
+	@DisplayName("다른 나라로 이동하면 새 질문의 국가만 바뀌고 이미 보낸 질문은 그대로다")
+	void keepsCountryOfPostsSentBeforeMoving() {
+		long senderId = account("moving-sender");
+		long questionId = activeQuestion(senderId);
+		updatePresence(senderId, 40.7580, -73.9855);
+		long before = submit(senderId, "moving-before", questionId, "N");
+
+		clock.setInstant(NOW.plusSeconds(60));
+		updatePresence(senderId, 35.6812, 139.7671, NOW.plusSeconds(60));
+		long after = submit(senderId, "moving-after", questionId, "N");
+
+		assertThat(postRegion(before)).isEqualTo("US");
+		assertThat(postRegion(after)).isEqualTo("JP");
+		// 이동한 뒤 같은 요청을 다시 보내도 처음 만든 질문을 돌려준다.
+		assertThat(submit(senderId, "moving-before", questionId, "N")).isEqualTo(before);
+	}
+
+	private long submit(long senderId, String idempotencyKey, long questionId, String segmentKey) {
+		return postApplicationService.submit(senderId, idempotencyKey,
+				new DirectionPostApplicationService.SubmitCommand(questionId, octantSchemeId(), segmentKey, "국가 표시 본문",
+						List.of()))
+				.post().getId();
+	}
+
+	private String postRegion(long postId) {
+		return jdbc.queryForObject("SELECT coarse_region_code FROM direction_post WHERE id = ?", String.class, postId);
+	}
+
 	// -- chain construction -------------------------------------------------
 
 	private Chain runChainToFannedOut(String keyPrefix) {
@@ -356,12 +430,16 @@ class DirectionMatchingVerticalFlowIntegrationTest extends PostgisContainerInteg
 	}
 
 	private void updatePresence(long userId, double latitude, double longitude) {
+		updatePresence(userId, latitude, longitude, NOW);
+	}
+
+	private void updatePresence(long userId, double latitude, double longitude, Instant observedAt) {
 		jdbc.update("""
 				INSERT INTO location_consent_history (user_id, terms_version, action, recorded_at)
 				VALUES (?, 'test-v1', 'CONSENT', ?)
 				""", userId, Timestamp.from(NOW));
 		presenceService.update(userId, new DirectionPresenceService.UpdateCommand(
-				BigDecimal.valueOf(latitude), BigDecimal.valueOf(longitude), BigDecimal.ONE, true, NOW));
+				BigDecimal.valueOf(latitude), BigDecimal.valueOf(longitude), BigDecimal.ONE, true, observedAt));
 	}
 
 	private long octantSchemeId() {

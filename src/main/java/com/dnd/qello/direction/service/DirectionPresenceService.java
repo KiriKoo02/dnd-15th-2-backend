@@ -11,6 +11,7 @@ import com.dnd.qello.account.domain.Account;
 import com.dnd.qello.account.domain.AccountRole;
 import com.dnd.qello.account.domain.AccountStatus;
 import com.dnd.qello.account.repository.AccountLockRepository;
+import com.dnd.qello.account.repository.CountryCatalogRepository;
 import com.dnd.qello.direction.config.DirectionPresenceProperties;
 import com.dnd.qello.direction.consent.LocationConsentService;
 import com.dnd.qello.direction.domain.ActiveUserPresence;
@@ -19,6 +20,7 @@ import com.dnd.qello.direction.domain.LocationUsageRecord.Operation;
 import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.gate.LocationCollectionGate;
+import com.dnd.qello.direction.geo.CountryResolver;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 
@@ -36,6 +38,8 @@ public class DirectionPresenceService {
 	private final LocationCollectionGate locationCollectionGate;
 	private final LocationConsentService locationConsentService;
 	private final LocationUsageRecordRepository usageRecords;
+	private final CountryResolver countryResolver;
+	private final CountryCatalogRepository countryCatalogRepository;
 
 	@Transactional
 	public boolean update(long userId, UpdateCommand command) {
@@ -61,11 +65,18 @@ public class DirectionPresenceService {
 		validateCommand(command, at);
 		Instant expiresAt = command.observedAt().plus(properties.ttl());
 		ActiveUserPresence presence = ActiveUserPresence.create(userId, command.latitude(), command.longitude(), null,
-				account.getCoarseRegionCode(), command.accuracyMeters(), command.receiveAllowed(), command.observedAt(),
+				regionCode(command, account), command.accuracyMeters(), command.receiveAllowed(), command.observedAt(),
 				expiresAt);
 		boolean updated = presenceRepository.saveIfNewer(presence);
 		usageRecords.append(new LocationUsageRecord(userId, Operation.UPDATE, at));
 		return updated;
+	}
+
+	// 바다처럼 국가가 없거나 지원 국가 목록에 없는 코드면 계정의 지역을 쓴다. 표시 국가 때문에 위치 갱신을 거부하지 않는다.
+	private String regionCode(UpdateCommand command, Account account) {
+		return countryResolver.resolve(command.latitude().doubleValue(), command.longitude().doubleValue())
+				.filter(countryCatalogRepository::existsCountry)
+				.orElseGet(account::getCoarseRegionCode);
 	}
 
 	private void validateCommand(UpdateCommand command, Instant now) {

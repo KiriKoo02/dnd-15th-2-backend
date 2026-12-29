@@ -32,7 +32,7 @@ public record AnswerListingResponse(
 			@Schema(description = "답변 식별자") long answerId,
 			@Schema(description = "답변 작성자의 닉네임. 작성자가 탈퇴했으면 null입니다", nullable = true) String authorNickname,
 			@Schema(description = "작성자가 탈퇴했는지 여부. true면 \"탈퇴한 사용자\"로 표시합니다") boolean authorWithdrawn,
-			@Schema(description = "답변 작성자의 대략적인 지역 코드") String authorCoarseRegionCode,
+			@Schema(description = "답변 작성자가 질문을 받을 때의 지역 코드. 위치로 찾은 국가 코드이며, 찾지 못하면 가입 국가입니다.") String authorCoarseRegionCode,
 			@Schema(description = "답변 본문") String bodyText,
 			@Schema(description = "첨부 이미지 목록. 첨부가 없거나 READY 상태가 아니면 빈 배열입니다") List<MediaResponse> media,
 			@Schema(description = "발신자 기준으로 계산한 방위각(도 단위)") BigDecimal bearingFromSenderDegrees,

@@ -104,25 +104,31 @@ class DirectionMatchingPerformanceIntegrationTest extends PostgisContainerIntegr
 		// 10,000행을 다음 실행이나 다른 테스트 클래스의 컨테이너 재사용에 남기지 않는다.
 		// PERF-003이 실제 매칭을 실행해 post_recipient가 후보 user_account를 참조하므로
 		// user_account 삭제보다 먼저 그 참조를 끊어야 FK 위반이 나지 않는다.
-		jdbc.update("""
-				DELETE FROM post_recipient pr
-				WHERE pr.recipient_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?)
-				   OR pr.post_id IN (SELECT id FROM direction_post WHERE coarse_region_code = ?)
-				""", REGION, REGION);
 		jdbc.update(
-				"DELETE FROM outbox_event WHERE aggregate_id IN (SELECT id FROM direction_post WHERE coarse_region_code = ?)",
+				"""
+						DELETE FROM post_recipient pr
+						WHERE pr.recipient_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?)
+						   OR pr.post_id IN (SELECT id FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?))
+						""",
+				REGION, REGION);
+		jdbc.update(
+				"DELETE FROM outbox_event WHERE aggregate_id IN (SELECT id FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?))",
 				REGION);
 		jdbc.update(
-				"DELETE FROM post_audience WHERE post_id IN (SELECT id FROM direction_post WHERE coarse_region_code = ?)",
+				"DELETE FROM post_audience WHERE post_id IN (SELECT id FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?))",
 				REGION);
-		jdbc.update("DELETE FROM direction_post WHERE coarse_region_code = ?", REGION);
+		jdbc.update(
+				"DELETE FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?)",
+				REGION);
 		jdbc.update(
 				"DELETE FROM recipient_receive_state WHERE user_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?)",
 				REGION);
 		jdbc.update(
 				"DELETE FROM approved_question WHERE approved_by IN (SELECT id FROM user_account WHERE coarse_region_code = ?)",
 				REGION);
-		jdbc.update("DELETE FROM active_user_presence WHERE coarse_region_code = ?", REGION);
+		jdbc.update(
+				"DELETE FROM active_user_presence WHERE user_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?)",
+				REGION);
 		jdbc.update("""
 				DELETE FROM location_consent_history WHERE user_id IN
 				(SELECT id FROM user_account WHERE coarse_region_code = ?)
@@ -258,7 +264,9 @@ class DirectionMatchingPerformanceIntegrationTest extends PostgisContainerIntegr
 	}
 
 	private void seedSyntheticPresence(int count) {
-		jdbc.update("DELETE FROM active_user_presence WHERE coarse_region_code = ?", REGION);
+		jdbc.update(
+				"DELETE FROM active_user_presence WHERE user_id IN (SELECT id FROM user_account WHERE coarse_region_code = ?)",
+				REGION);
 		jdbc.update("DELETE FROM user_account WHERE coarse_region_code = ? AND nickname LIKE 'perf-candidate-%'",
 				REGION);
 		jdbc.update("""

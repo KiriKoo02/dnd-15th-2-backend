@@ -2,17 +2,27 @@
  * Created at: 2026-08-14T00:51:11+09:00
  * Source scenario: TEST-PLAN-GH-121-ACTIVE-USER-PRESENCE-API-INT-001 through INT-005, INT-009
  * Source scenario: TEST-PLAN-GH-388-COORDINATE-ENCRYPTION-INT-005, INT-017 (added 2026-11-24T17:42:01.738Z)
+ * Source scenario: TEST-PLAN-GH-452-PRESENCE-COUNTRY-INT-001, INT-002, INT-005, INT-006 (added 2026-12-29T15:39:05+09:00)
  */
 package com.dnd.qello;
 
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -81,7 +91,7 @@ class ActiveUserPresenceApiIntegrationTest extends PostgisContainerIntegrationTe
 	}
 
 	@Test
-	@DisplayName("JWT subject 본인의 서버 지역으로 presence를 저장하고 applied만 응답한다")
+	@DisplayName("JWT subject 본인의 좌표로 찾은 국가로 presence를 저장하고 applied만 응답한다")
 	void updatesAuthenticatedUsersPresenceWithoutExposingLocation() throws Exception {
 		long userA = createUser(REGION_A, "user-a", "ACTIVE", "USER");
 		long userB = createUser(REGION_B, "user-b", "ACTIVE", "USER");
@@ -108,7 +118,7 @@ class ActiveUserPresenceApiIntegrationTest extends PostgisContainerIntegrationTe
 		assertThat(response).doesNotContain(sentinelLatitude, sentinelLongitude, REGION_A, REGION_B,
 				"\"userId\"", "\"coarseRegionCode\"", "\"latitude\"", "\"longitude\"");
 		assertThat(jdbc.queryForObject("SELECT coarse_region_code FROM active_user_presence WHERE user_id = ?",
-				String.class, userA)).isEqualTo(REGION_A);
+				String.class, userA)).isEqualTo("KR");
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM active_user_presence WHERE user_id = ?",
 				Integer.class, userB)).isZero();
 		assertThat(jdbc.queryForObject("SELECT expires_at FROM active_user_presence WHERE user_id = ?",
@@ -204,6 +214,83 @@ class ActiveUserPresenceApiIntegrationTest extends PostgisContainerIntegrationTe
 					.andExpect(jsonPath("$.errorDetail.code").value("DIR-APP-007"));
 		}
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM active_user_presence", Integer.class)).isZero();
+	}
+
+	@Test
+	@DisplayName("가입 국가가 KR이어도 도쿄에서 갱신하면 presence만 JP가 된다")
+	void storesCountryOfCurrentLocation() throws Exception {
+		long userId = createUser(REGION_A, "tokyo", "ACTIVE", "USER");
+
+		mockMvc.perform(update(userId, request("35.6812", "139.7671", "1", true, now())))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.applied").value(true))
+				.andExpect(jsonPath("$.data.length()").value(1));
+
+		assertThat(presenceRegion(userId)).isEqualTo("JP");
+		assertThat(jdbc.queryForMap("SELECT country_code, coarse_region_code FROM user_account WHERE id = ?", userId))
+				.containsEntry("country_code", "KR").containsEntry("coarse_region_code", REGION_A);
+	}
+
+	@Test
+	@DisplayName("바다와 지원 국가 목록에 없는 지역은 계정의 지역으로 저장하고 좌표를 남기지 않는다")
+	void fallsBackToAccountRegionWithoutExposingLocation(CapturedOutput output) throws Exception {
+		long userId = createUser(REGION_A, "fallback", "ACTIVE", "USER");
+		Instant observedAt = now().minusSeconds(10);
+		String[][] locations = {{"0.123457", "-140.765431"}, {"42.662913", "21.165527"}};
+
+		for (int index = 0; index < locations.length; index++) {
+			String[] location = locations[index];
+			String response = mockMvc.perform(update(userId,
+					request(location[0], location[1], "1", true, observedAt.plusSeconds(index))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.applied").value(true))
+					.andReturn().getResponse().getContentAsString();
+
+			assertThat(presenceRegion(userId)).isEqualTo(REGION_A);
+			assertThat(response).doesNotContain(location[0], location[1]);
+			assertThat(output.getAll()).doesNotContain(location[0], location[1]);
+		}
+	}
+
+	@ParameterizedTest(name = "최신 요청을 먼저 시작: {0}")
+	@DisplayName("다른 나라의 위치를 동시에 갱신해도 최신 관측의 좌표와 국가가 함께 남는다")
+	@ValueSource(booleans = {true, false})
+	void keepsCountryWithNewestObservation(boolean newestFirst) throws Exception {
+		long userId = createUser(REGION_A, "concurrent", "ACTIVE", "USER");
+		Instant newest = now();
+		String tokyo = request("35.6812", "139.7671", "1", true, newest.minusSeconds(10));
+		String newYork = request("40.7580", "-73.9855", "1", true, newest);
+		List<String> bodies = newestFirst ? List.of(newYork, tokyo) : List.of(tokyo, newYork);
+		CountDownLatch start = new CountDownLatch(1);
+
+		try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+			List<Future<Integer>> responses = new ArrayList<>();
+			for (String body : bodies) {
+				responses.add(executor.submit(() -> {
+					start.await();
+					return mockMvc.perform(update(userId, body)).andReturn().getResponse().getStatus();
+				}));
+			}
+			start.countDown();
+			for (Future<Integer> response : responses) {
+				assertThat(response.get(30, TimeUnit.SECONDS)).isEqualTo(200);
+			}
+		}
+
+		assertThat(presenceRegion(userId)).isEqualTo("US");
+		byte[] ciphertext = jdbc.queryForObject(
+				"SELECT position_ciphertext FROM active_user_presence WHERE user_id = ?", byte[].class, userId);
+		assertThat(coordinateProtector.decrypt(ciphertext, CoordinatePurpose.ACTIVE_USER_PRESENCE, userId).latitude())
+				.isEqualByComparingTo("40.7580");
+	}
+
+	private static Instant now() {
+		return Instant.now().truncatedTo(ChronoUnit.SECONDS);
+	}
+
+	private String presenceRegion(long userId) {
+		return jdbc.queryForObject("SELECT coarse_region_code FROM active_user_presence WHERE user_id = ?",
+				String.class, userId);
 	}
 
 	private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder update(long userId,

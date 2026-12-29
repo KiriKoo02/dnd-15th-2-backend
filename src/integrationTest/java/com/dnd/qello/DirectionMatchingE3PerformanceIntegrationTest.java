@@ -613,29 +613,39 @@ class DirectionMatchingE3PerformanceIntegrationTest extends PostgisContainerInte
 	}
 
 	private void cleanupPostGraph(MapSqlParameterSource region) {
-		namedJdbc.update("""
-				DELETE FROM outbox_event
-				WHERE aggregate_type = 'POST_RECIPIENT'
-				  AND aggregate_id IN (
-				      SELECT pr.id FROM post_recipient pr
-				      WHERE pr.post_id IN (SELECT id FROM direction_post WHERE coarse_region_code = :region)
-				         OR pr.recipient_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region))
-				""", region);
-		namedJdbc.update("""
-				DELETE FROM post_recipient
-				WHERE post_id IN (SELECT id FROM direction_post WHERE coarse_region_code = :region)
-				   OR recipient_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region)
-				""", region);
-		namedJdbc.update("""
-				DELETE FROM outbox_event
-				WHERE aggregate_type = 'DIRECTION_POST'
-				  AND aggregate_id IN (SELECT id FROM direction_post WHERE coarse_region_code = :region)
-				""", region);
-		namedJdbc.update("""
-				DELETE FROM post_audience
-				WHERE post_id IN (SELECT id FROM direction_post WHERE coarse_region_code = :region)
-				""", region);
-		namedJdbc.update("DELETE FROM direction_post WHERE coarse_region_code = :region", region);
+		namedJdbc.update(
+				"""
+						DELETE FROM outbox_event
+						WHERE aggregate_type = 'POST_RECIPIENT'
+						  AND aggregate_id IN (
+						      SELECT pr.id FROM post_recipient pr
+						      WHERE pr.post_id IN (SELECT id FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region))
+						         OR pr.recipient_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region))
+						""",
+				region);
+		namedJdbc.update(
+				"""
+						DELETE FROM post_recipient
+						WHERE post_id IN (SELECT id FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region))
+						   OR recipient_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region)
+						""",
+				region);
+		namedJdbc.update(
+				"""
+						DELETE FROM outbox_event
+						WHERE aggregate_type = 'DIRECTION_POST'
+						  AND aggregate_id IN (SELECT id FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region))
+						""",
+				region);
+		namedJdbc.update(
+				"""
+						DELETE FROM post_audience
+						WHERE post_id IN (SELECT id FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region))
+						""",
+				region);
+		namedJdbc.update(
+				"DELETE FROM direction_post WHERE sender_id IN (SELECT id FROM user_account WHERE coarse_region_code = :region)",
+				region);
 	}
 
 	private void cleanupAccountGraph(MapSqlParameterSource region) {
