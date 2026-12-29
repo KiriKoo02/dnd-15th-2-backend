@@ -56,7 +56,7 @@ class ChallengeTest(IsolatedTest):
         self.key = secrets.token_hex(32)
         self.value = secrets.token_urlsafe(32)
         self.messages = []
-        self.stub("time.sleep")
+        self.sleep = self.stub("time.sleep")
         self.stub("time.time", return_value=1800000000)
         self.stub("certbot_hook.POLLS", new=2)
         self.visible = self.stub("certbot_hook.visible", return_value=True)
@@ -97,6 +97,94 @@ class ChallengeTest(IsolatedTest):
         self.assert_actions("present", "cleanup")
         for server in SERVERS:
             self.visible.assert_any_call(server, "_acme-challenge." + DOMAIN, self.value)
+
+    # TEST-PLAN-GH-476-DOH-INT-002, INT-003
+    def invoke_doh(self):
+        hook.run("auth", DOMAIN, self.value, self.key, ENDPOINT, SERVERS, mode="doh")
+
+    def test_only_missing_mode_defaults_to_direct(self):
+        self.stub("certbot_hook.CONFIG", new=self.root)
+        mode = self.root / "propagation-mode"
+        self.assertEqual(hook.propagation_mode(), "direct")
+        mode.touch(mode=0o600)
+        with patch.object(hook, "read_config", return_value="doh") as read:
+            self.assertEqual(hook.propagation_mode(), "doh")
+            read.assert_called_once_with("propagation-mode")
+        with patch.object(hook, "read_config", return_value="unknown"), self.assertRaises(ValueError):
+            hook.propagation_mode()
+        with patch.object(hook, "read_config", side_effect=PermissionError), self.assertRaises(PermissionError):
+            hook.propagation_mode()
+
+    def test_same_round_then_signed_verify_and_cleanup(self):
+        with patch.object(hook.doh, "query", side_effect=[True, False, True, True]) as query:
+            self.invoke_doh()
+        self.visible.assert_not_called()
+        self.assertEqual(query.call_count, 4)
+        calls = [call.args for call in query.call_args_list]
+        for pair in (calls[:2], calls[2:]):
+            self.assertEqual({args[0] for args in pair}, {"cloudflare", "google"})
+            for args in pair:
+                self.assertEqual(args[1:3], ("_acme-challenge." + DOMAIN, self.value))
+        self.assertEqual(len({args[3] for args in calls}), 1)
+        self.assertGreaterEqual(self.sleep.call_args_list[0].args[0], 5)
+        self.assertTrue(self.pending.is_file())
+        self.invoke("cleanup")
+        self.assert_actions("present", "verify", "cleanup")
+
+    def test_split_success_never_combines_across_rounds(self):
+        with patch.object(hook.doh, "query", side_effect=[True, False, False, True]) as query:
+            with self.assertRaises(RuntimeError):
+                self.invoke_doh()
+        self.assertEqual(query.call_count, 4)
+        self.visible.assert_not_called()
+        self.assert_actions("present", "cleanup")
+        self.assertFalse(self.pending.exists())
+
+    def test_exhausted_round_budget_never_verifies(self):
+        with patch.object(hook, "POLLS", 24), patch.object(hook.doh, "query", return_value=False) as query:
+            with self.assertRaises(RuntimeError):
+                self.invoke_doh()
+        self.assertEqual(query.call_count, 48)
+        self.assertEqual(self.sleep.call_count, 23)
+        self.assertTrue(all(call.args[0] >= 5 for call in self.sleep.call_args_list))
+        self.assert_actions("present", "cleanup")
+
+    def test_overall_deadline_blocks_late_success(self):
+        clock = [100.0]
+
+        def late(provider, name, value, deadline):
+            self.assertEqual(deadline, 280)
+            clock[0] = 281
+            return True
+
+        with patch("time.monotonic", side_effect=lambda: clock[0]), patch.object(hook.doh, "query", side_effect=late):
+            with self.assertRaises((RuntimeError, TimeoutError)):
+                self.invoke_doh()
+        self.assert_actions("present", "cleanup")
+
+    def test_malformed_response_stops_immediately_without_fallback(self):
+        with patch.object(hook.doh, "query", side_effect=ValueError) as query:
+            with self.assertRaises((RuntimeError, ValueError)):
+                self.invoke_doh()
+        self.assertEqual(query.call_count, 1)
+        self.visible.assert_not_called()
+        self.assert_actions("present", "cleanup")
+
+    def test_verify_and_cleanup_refusal_keeps_barrier(self):
+        def refuse(endpoint, body, signature):
+            self.accept(endpoint, body, signature)
+            return 204 if self.messages[-1]["action"] == "present" else 409
+
+        self.post.side_effect = refuse
+        with patch.object(hook.doh, "query", return_value=True):
+            with self.assertRaises(RuntimeError):
+                self.invoke_doh()
+        self.assert_actions("present", "verify", "cleanup")
+        self.assertTrue(self.pending.exists())
+        with self.assertRaises(RuntimeError):
+            self.invoke("auth")
+        self.assertEqual(self.post.call_count, 3)
+        self.visible.assert_not_called()
 
     def test_propagation_timeout_cleans_up_and_returns_failure(self):
         self.visible.side_effect = lambda server, name, value: server != SERVERS[-1]
