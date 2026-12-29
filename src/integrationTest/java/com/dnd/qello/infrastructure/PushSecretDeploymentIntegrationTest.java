@@ -52,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * D-13 scenarios added at: 2026-12-24T01:53:17+09:00
  * Source scenario: TEST-PLAN-GH-436-SEED-OFF-INT-001 through INT-008
  * Source scenario: TEST-PLAN-GH-436-SEED-OFF-TF-002 (I)
+ * Source scenario: TEST-PLAN-GH-458-TLS-INT-001 through INT-004 (added 2026-12-29T17:04:56+09:00)
  * </pre>
  */
 class PushSecretDeploymentIntegrationTest {
@@ -295,6 +296,27 @@ class PushSecretDeploymentIntegrationTest {
 			    if args[0] == "login":
 			        assert sys.stdin.read().strip() == control["sentinel"]
 			        sys.exit(0)
+			    if args[0] in ("inspect", "exec"):
+			        cid = json.loads((root / "containers.json").read_text())["caddy"]["id"]
+			        mount = root / "Caddyfile"
+			        if args[0] == "inspect":
+			            assert args[1] == "--format" and args[-1] == cid
+			            command = ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+			            if control.get("resume"):
+			                command.append("--resume")
+			            finish([cid, not control.get("stopped"), control["mounted_domain"], str(mount), False,
+			                    "caddy", command])
+			        assert args[1] == cid and args[-1] == "/etc/caddy/Caddyfile"
+			        if control.get("stale_mount"):
+			            mount = root / "old-Caddyfile"
+			        if args[2] == "stat":
+			            assert args[3:-1] == ["-Lc", "%d:%i"]
+			            info = mount.stat()
+			            print(str(info.st_dev) + ":" + str(info.st_ino))
+			        else:
+			            assert args[2:-1] == ["cat"]
+			            sys.stdout.buffer.write(mount.read_bytes() + (b"# drift" if control.get("changed_content") else b""))
+			        sys.exit(0)
 			    assert args[0] == "compose"
 			    if "config" in args:
 			        location = Path(args[args.index("--env-file") + 1]).parent
@@ -331,7 +353,7 @@ class PushSecretDeploymentIntegrationTest {
 			        forced = control.get("caddy_recreate")
 			        if current is None or forced is True or (forced is None and current["fingerprint"] != fingerprint):
 			            containers["serial"] = containers.get("serial", 0) + 1
-			            containers["caddy"] = {"id": "caddy-" + str(containers["serial"]), "fingerprint": fingerprint}
+			            containers["caddy"] = {"id": format(containers["serial"], "064x"), "fingerprint": fingerprint}
 			            containers_path.write_text(json.dumps(containers))
 			        sys.exit(0)
 			    if "up" in args and args[-1] == "app" and control.get("track_app"):
@@ -353,12 +375,19 @@ class PushSecretDeploymentIntegrationTest {
 			        index = len(probes) - 1 - control.get("tls_probe_base", 0)
 			        outcomes = control.get("tls_probe_outcomes", [])
 			        outcome = outcomes[index] if index < len(outcomes) else control.get("tls_probe_default", "ok")
+			        host = args[args.index("--resolve") + 1].split(":", 1)[0]
+			        strict = "-w" in args
+			        if strict:
+			            assert args[-2:] == ["-w", chr(10) + "%{http_code}"]
+			        if host == control.get("bad_certificate"):
+			            outcome = "fail"
 			        if outcome != "ok":
 			            # 실제 curl처럼 오류에 호스트 이름을 담아, 런타임이 이 출력을 버리는지 확인한다.
-			            host = args[args.index("--resolve") + 1].split(":", 1)[0]
 			            print("curl: (60) certificate problem for " + host + " " + control["sentinel"], file=sys.stderr)
 			            sys.exit(60)
-			        print('{"status":"UP"}')
+			        print(json.dumps({"status": "DOWN" if host == control.get("unhealthy") else "UP"}))
+			        if strict:
+			            print("302" if host == control.get("redirect") else "200", end="")
 			        sys.exit(0)
 			    if control.get("health_failure"):
 			        print(control["sentinel"] + " ".join(control["secret_sentinels"]), file=sys.stderr)
@@ -527,11 +556,11 @@ class PushSecretDeploymentIntegrationTest {
 			        (self.root / "host-sleeps.jsonl").unlink(missing_ok=True)
 
 			    def safe_domain(self, result, domain):
-			        # 도메인 원문과 고유 label은 tls.env, 가짜 SSM 저장소, 가짜 도구 호출 기록에만 허용한다.
+			        # 도메인 원문과 고유 label은 tls.env·tls.dual, 가짜 SSM 저장소, 가짜 도구 호출 기록에만 허용한다.
 			        label = domain.split(".", 1)[0]
 			        for text in (result.stdout, result.stderr):
 			            assert domain not in text and label not in text, "domain leaked in output"
-			        allowed = {"tls.env", "fixture.json", "effects.jsonl"}
+			        allowed = {"tls.env", "tls.dual", "fixture.json", "effects.jsonl"}
 			        for file in self.root.rglob("*"):
 			            if file.is_file() and file.relative_to(self.root).as_posix() not in allowed:
 			                assert label.encode() not in file.read_bytes(), "domain leaked in " + str(file)
@@ -1801,6 +1830,173 @@ class PushSecretDeploymentIntegrationTest {
 				    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 				host.safe_files()
 				""");
+	}
+
+	private static final String DUAL_TLS = """
+			api_domain = "api." + fixture_domain
+			single = namespace["CADDYFILE"]
+			dual = single.replace("{$QELLO_TLS_DOMAIN} {", "{$QELLO_TLS_DOMAIN}, api.{$QELLO_TLS_DOMAIN} {")
+			assert dual != single
+
+			def prepared(name, parallel=False):
+			    host = Sandbox(name)
+			    host.control["mounted_domain"] = fixture_domain
+			    success(host.deploy(image_a))
+			    path = host.root / "Caddyfile"
+			    assert path.read_text() == single
+			    if parallel:
+			        # 운영 전환은 범위 밖이다. 이미 병행 구성인 호스트를 합성한다.
+			        path.write_text(dual)
+			        marker = host.root / "tls.dual"
+			        marker.write_text(api_domain + chr(10))
+			        marker.chmod(0o600)
+			    else:
+			        assert not (host.root / "tls.dual").exists()
+			    return host
+
+			def snapshot(host):
+			    paths = [host.root / name for name in (*tls_names, "tls.dual", ".env", "compose.push.yaml", "containers.json")]
+			    return [(p.lstat().st_ino, p.lstat().st_mode, p.read_bytes()) for p in paths if p.exists()]
+
+			def preflight(host, ready):
+			    host.save()
+			    before, start = snapshot(host), len(host.events())
+			    result = host.host(runtime + chr(10) + "print(dual_preflight(), end='')")
+			    if ready:
+			        success(result)
+			        assert result.stdout == dual
+			    else:
+			        assert result.returncode != 0 and not result.stdout
+			    assert snapshot(host) == before
+			    for event in host.events()[start:]:
+			        assert event[0] == "docker" and any(x in event for x in ("ps", "inspect", "exec", "config"))
+
+			def assert_proxy_untouched(host, start):
+			    for event in host.events()[start:]:
+			        if event[0] == "docker":
+			            assert "restart" not in event and not ("up" in event and "caddy" in event)
+			            assert "kill" not in event and "reload" not in event
+
+			def assert_dual_probes(host, start):
+			    assert host.probes()[start:] == [
+			        ["curl", "-fsS", "--max-time", "5", "--resolve", domain + ":443:127.0.0.1",
+			         "https://" + domain + "/actuator/health", "-w", chr(10) + "%{http_code}"]
+			        for domain in (fixture_domain, api_domain)]
+			""";
+
+	@Test
+	@DisplayName("GH458-INT001: 단일 설정을 유지하며 검증된 기본 이름에서만 두 호스트 후보를 생성한다")
+	void dualTlsCandidateValidation() throws Exception {
+		run(DUAL_TLS + """
+				host = prepared("dual-candidate")
+				preflight(host, True)
+				derive = namespace["dual_domain"]
+				limit = ("x" * 63 + ".") * 3 + "t" * 57
+				assert len(derive(limit)) == 253 and derive(fixture_domain) == api_domain
+				for invalid in (api_domain, limit + "t", "*.test", "a.test,b.test", "a.test" + chr(10), "127.0.0.1"):
+				    try:
+				        derive(invalid)
+				    except ValueError:
+				        continue
+				    raise AssertionError("invalid base accepted")
+				""");
+	}
+
+	@Test
+	@DisplayName("GH458-INT002: 다른 파일·링크·컨테이너 불일치·잠금 경합에서는 사전 검사가 변경 없이 중단된다")
+	void dualTlsPreflightGuards() throws Exception {
+		run(DUAL_TLS + """
+				host = prepared("dual-guards")
+				path = host.root / "Caddyfile"
+				old = host.root / "old-Caddyfile"
+				shutil.copyfile(path, old)
+				for flag in ("stale_mount", "changed_content", "stopped", "resume"):
+				    host.control[flag] = True
+				    preflight(host, False)
+				    del host.control[flag]
+				host.control["mounted_domain"] = "other.example.test"
+				preflight(host, False)
+				host.control["mounted_domain"] = fixture_domain
+				with (host.root / ".runtime/lock").open("r") as lock:
+				    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+				    start = len(host.events())
+				    preflight(host, False)
+				    assert len(host.events()) == start
+				preflight(host, True)
+				marker = host.root / "tls.dual"
+				marker.write_text(api_domain + chr(10))
+				preflight(host, False)
+				marker.unlink()
+				path.unlink()
+				path.symlink_to(old)
+				preflight(host, False)
+				""");
+	}
+
+	@Test
+	@DisplayName("GH458-INT003: 배포와 SSM 없는 롤백이 병행 마운트를 유지하며 두 호스트를 모두 검증한다")
+	void dualTlsDeployAndRollback() throws Exception {
+		run(DUAL_TLS + """
+				host = prepared("dual-preserve", parallel=True)
+				pair, cid, files = host.pair(), host.caddy_id(), host.tls_files()
+				inode = (host.root / "Caddyfile").stat().st_ino
+				for image, rollback in ((image_b, False), (image_a, True)):
+				    start, probes = len(host.events()), len(host.probes())
+				    host.control["aws_failure"] = rollback
+				    success(host.deploy(image, rollback=rollback))
+				    assert host.tls_files() == files and host.caddy_id() == cid
+				    assert (host.root / "Caddyfile").stat().st_ino == inode
+				    assert (host.root / "tls.dual").read_text() == api_domain + chr(10)
+				    assert host.effective(tls=True)["services"]["app"]["image"] == image
+				    assert_proxy_untouched(host, start)
+				    assert_dual_probes(host, probes)
+				    if rollback:
+				        assert not any("get-parameter" in event for event in host.events()[start:])
+				        assert host.pair() == pair
+				host.safe_files()
+				""");
+	}
+
+	@Test
+	@DisplayName("GH458-INT004: 신규 인증서 실패·호스트 변경·설정 손상 시 병행 프록시 재시작과 단일 전환을 막는다")
+	void dualTlsFailClosed() throws Exception {
+		run(DUAL_TLS
+				+ """
+						host = prepared("dual-failure", parallel=True)
+						start, files, cid = len(host.events()), host.tls_files(), host.caddy_id()
+						for flag in ("bad_certificate", "unhealthy", "redirect"):
+						    host.control[flag] = api_domain
+						    probes = len(host.probes())
+						    result = host.deploy(image_b)
+						    failure(result, "tls")
+						    host.safe_domain(result, fixture_domain)
+						    assert host.tls_files() == files and host.caddy_id() == cid
+						    assert_dual_probes(host, probes)
+						    del host.control[flag]
+						marker = host.root / "tls.dual"
+						for fault in ("rename", "stale_mount", "corrupt", "single", "missing_marker"):
+						    host.control["parameters"]["tls-domain"] = "other.example.test" if fault == "rename" else fixture_domain
+						    host.control["stale_mount"] = fault == "stale_mount"
+						    if fault == "stale_mount":
+						        shutil.copyfile(host.root / "Caddyfile", host.root / "old-Caddyfile")
+						    if fault == "corrupt":
+						        (host.root / "Caddyfile").write_text(dual.replace("api.", "other."))
+						    if fault == "single":
+						        # 게시 경로만 단일 설정으로 교체돼도 병행 표지가 있으면 덮어쓰지 않는다.
+						        replacement = host.root / "replacement"
+						        replacement.write_text(single)
+						        replacement.replace(host.root / "Caddyfile")
+						    if fault == "missing_marker":
+						        (host.root / "Caddyfile").write_text(dual)
+						        marker.unlink()
+						    before, events = snapshot(host), len(host.events())
+						    result = host.deploy(image_c)
+						    assert result.returncode == 1 and "FAILED" in result.stderr
+						    assert snapshot(host) == before
+						    assert not any("up" in event or "pull" in event for event in host.events()[events:])
+						assert_proxy_untouched(host, start)
+						host.safe_files()
+						""");
 	}
 
 	@Test
