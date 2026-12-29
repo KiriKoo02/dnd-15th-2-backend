@@ -54,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Source scenario: TEST-PLAN-GH-436-SEED-OFF-TF-002 (I)
  * Source scenario: TEST-PLAN-GH-458-TLS-INT-001 through INT-004 (added 2026-12-29T17:04:56+09:00)
  * Source scenario: TEST-PLAN-GH-462-MOUNT-INT-001 through INT-004 (added 2026-12-29T19:17:23+09:00)
+ * Source scenario: TEST-PLAN-GH-468-EDGE-INT-001, INT-002, INT-004 (added 2026-12-29T21:19:33+09:00)
  * </pre>
  */
 class PushSecretDeploymentIntegrationTest {
@@ -581,11 +582,11 @@ class PushSecretDeploymentIntegrationTest {
 			        (self.root / "host-sleeps.jsonl").unlink(missing_ok=True)
 
 			    def safe_domain(self, result, domain):
-			        # 도메인 원문과 고유 label은 tls.env·tls.dual, 모의 컨테이너, 가짜 SSM 저장소, 가짜 도구 호출 기록에만 허용한다.
+			        # 도메인 원문과 고유 label은 tls.env·tls.dual·tls.api, 모의 컨테이너, 가짜 SSM 저장소, 가짜 도구 호출 기록에만 허용한다.
 			        label = domain.split(".", 1)[0]
 			        for text in (result.stdout, result.stderr):
 			            assert domain not in text and label not in text, "domain leaked in output"
-			        allowed = {"tls.env", "tls.dual", "fixture.json", "effects.jsonl", "containers.json"}
+			        allowed = {"tls.env", "tls.dual", "tls.api", "fixture.json", "effects.jsonl", "containers.json"}
 			        for file in self.root.rglob("*"):
 			            if file.is_file() and file.relative_to(self.root).as_posix() not in allowed:
 			                assert label.encode() not in file.read_bytes(), "domain leaked in " + str(file)
@@ -1883,7 +1884,8 @@ class PushSecretDeploymentIntegrationTest {
 			    return host
 
 			def snapshot(host):
-			    paths = [host.root / name for name in (*tls_names, "tls.dual", ".env", "compose.push.yaml", "containers.json")]
+			    names = (*tls_names, "tls.dual", "tls.api", ".env", "compose.push.yaml", "containers.json")
+			    paths = [host.root / name for name in names]
 			    return [(p.lstat().st_ino, p.lstat().st_mode, p.read_bytes()) for p in paths if p.exists()]
 
 			def preflight(host, ready):
@@ -1915,7 +1917,7 @@ class PushSecretDeploymentIntegrationTest {
 	private static final String MOUNT_GUARD = """
 			def tls_identity(host):
 			    result = {}
-			    for name in (*tls_names, "tls.dual"):
+			    for name in (*tls_names, "tls.dual", "tls.api"):
 			        path = host.root / name
 			        if path.exists():
 			            info = path.lstat()
@@ -1947,6 +1949,140 @@ class PushSecretDeploymentIntegrationTest {
 			    assert not any("up" in event or "restart" in event for event in events)
 			    assert not (host.root / ".runtime/pending.json").exists()
 			""";
+
+	private static final String API_EDGE = DUAL_TLS + MOUNT_GUARD + """
+			def api_host(name):
+			    host = prepared(name)
+			    assert not (host.root / "tls.api").exists()
+			    (host.root / "Caddyfile").write_text(namespace["API_CADDYFILE"])
+			    marker = host.root / "tls.api"
+			    marker.write_text(api_domain + chr(10))
+			    marker.chmod(0o600)
+			    return host
+
+			def assert_api_probe(host, start):
+			    assert host.probes()[start:] == [
+			        ["curl", "-fsS", "--max-time", "5", "--resolve", api_domain + ":443:127.0.0.1",
+			         "https://" + api_domain + "/actuator/health", "-w", chr(10) + "%{http_code}"]]
+			""";
+
+	@Test
+	@DisplayName("GH468-INT001: 배포와 롤백은 단일·병행·API 전용 구성을 보존하고 각 모드의 호스트만 검사한다")
+	void apiEdgeDeployAndRollback() throws Exception {
+		run(API_EDGE + """
+				for mode in ("single", "dual", "api"):
+				    host = api_host("edge-api") if mode == "api" else prepared("edge-" + mode, mode == "dual")
+				    before, pair = tls_identity(host), host.pair()
+				    if mode == "api":
+				        diagnose(host, "API_OK")
+				        host.control["bad_certificate"] = fixture_domain
+				    for image, rollback in ((image_b, False), (image_a, True)):
+				        start, probes = len(host.events()), len(host.probes())
+				        host.control["aws_failure"] = rollback
+				        success(host.deploy(image, rollback=rollback))
+				        assert tls_identity(host) == before
+				        assert host.effective(tls=True)["services"]["app"]["image"] == image
+				        if rollback:
+				            assert host.pair() == pair
+				            assert not any("get-parameter" in event for event in host.events()[start:])
+				        if mode == "single":
+				            assert host.probes()[probes:] == [
+				                ["curl", "-fsS", "--max-time", "5", "--resolve", fixture_domain + ":443:127.0.0.1",
+				                 "https://" + fixture_domain + "/actuator/health"]]
+				        else:
+				            assert_proxy_untouched(host, start)
+				            if mode == "dual":
+				                assert_dual_probes(host, probes)
+				            else:
+				                assert_api_probe(host, probes)
+				    host.safe_files()
+				""");
+	}
+
+	@Test
+	@DisplayName("GH468-INT002: API 표지와 잠금 이상은 게시 전에 차단하고 검사 실패 시 프록시를 유지한다")
+	void apiEdgeGuardFailures() throws Exception {
+		run(API_EDGE + """
+				host = api_host("edge-guards")
+				marker = host.root / "tls.api"
+				other = host.root / "tls.dual"
+				original = marker.read_bytes()
+				with (host.root / ".runtime/lock").open("rb") as lock:
+				    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+				    refuse(host)
+				pending = host.root / ".runtime/api-tls.pending"
+				pending.write_text("reserved")
+				diagnose(host, "PENDING")
+				refuse(host)
+				assert pending.read_text() == "reserved"
+				pending.unlink()
+				shutil.copy2(marker, other)
+				refuse(host)
+				other.unlink()
+				marker.write_text("api.other.example.test" + chr(10))
+				refuse(host)
+				marker.unlink()
+				refuse(host)
+				marker.write_bytes(original)
+				marker.chmod(0o600)
+				path = host.root / "Caddyfile"
+				path.write_text(single)
+				refuse(host)
+				path.write_text(namespace["API_CADDYFILE"])
+				host.control["parameters"]["tls-domain"] = "other.example.test"
+				refuse(host)
+				host.control["parameters"]["tls-domain"] = fixture_domain
+				shutil.copy2(path, host.root / "old-Caddyfile")
+				host.control["stale_mount"] = True
+				refuse(host)
+				del host.control["stale_mount"]
+				before = tls_identity(host)
+				for flag in ("bad_certificate", "redirect", "unhealthy"):
+				    start, probes = len(host.events()), len(host.probes())
+				    host.control[flag] = api_domain
+				    result = host.deploy(image_b)
+				    failure(result, "tls")
+				    host.safe_domain(result, fixture_domain)
+				    assert_api_probe(host, probes)
+				    assert_proxy_untouched(host, start)
+				    assert tls_identity(host) == before
+				    del host.control[flag]
+				""");
+	}
+
+	@Test
+	@DisplayName("GH468-INT004: 직접 접속은 연결 주소를 사용하고 인증된 프록시의 단일 방문자 주소만 전달한다")
+	void apiEdgeProxyTrustConfiguration() throws Exception {
+		run("""
+				config = namespace["API_CADDYFILE"]
+				assert config.count("api.{$QELLO_TLS_DOMAIN} {") == 1 and "issuer acme" not in config
+				assert "strict_sni_host on" in config and "auto_https off" in config
+				assert "tls /data/api-tls/current/fullchain.pem /data/api-tls/current/privkey.pem" in config
+				assert "mode verify_if_given" in config and "trust_pool file /data/api-tls/client-ca.pem" in config
+				ranges = namespace["CF_RANGES"]
+				networks = {ipaddress.ip_network(cidr) for cidr in ranges.split()}
+				assert {network.version for network in networks} == {4, 6}
+				assert all(network.is_global and network.prefixlen > 0 for network in networks)
+				assert "@edge remote_ip " + ranges in config and "not remote_ip " + ranges in config
+				cert = "{http.request.tls.client.certificate_der_base64} ^M[A-Za-z0-9+/=]+$"
+				assert "vars_regexp outside " + cert in config
+				assert "@missing not vars_regexp inside " + cert in config
+				pattern = namespace["visitor_pattern"]()
+				assert pattern in config
+				for valid in ("192.0.2.10", "2001:db8::1", "2001:0db8:1:2:3:4:5:6"):
+				    assert re.fullmatch(pattern, valid)
+				for invalid in ("", "300.0.0.1", "192.0.2.1,192.0.2.2", "192.0.2.1:443", "1::2::3", "::1%lo"):
+				    assert not re.fullmatch(pattern, invalid)
+				assert 'header >Cache-Control "no-store"' in config
+				lines = [line.strip() for line in config.splitlines()]
+				expected = ["respond @unexpected 403", "vars visitor {remote_host}", "route @edge {",
+				            "respond @missing 403", "respond @invalid 403", "vars visitor {http.request.header.CF-Connecting-IP}",
+				            "reverse_proxy app:8080 {", "header_up X-Forwarded-For {http.vars.visitor}"]
+				assert [line for line in lines if line in expected] == expected
+				for header in ("CF-*", "X-Forwarded-*", "X-Real-IP", "True-Client-IP", "Forwarded"):
+				    assert lines.index(expected[5]) < lines.index("request_header -" + header) < lines.index(expected[6])
+				""");
+	}
 
 	@Test
 	@DisplayName("GH462-INT001: 단일 구성 반복 배포와 롤백은 TLS 파일의 내용과 inode 및 권한을 유지한다")

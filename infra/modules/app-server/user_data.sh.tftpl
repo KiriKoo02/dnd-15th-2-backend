@@ -213,6 +213,77 @@ CADDYFILE = "\n".join((
 DUAL_CADDYFILE = CADDYFILE.replace("{$QELLO_TLS_DOMAIN} {", "{$QELLO_TLS_DOMAIN}, api.{$QELLO_TLS_DOMAIN} {")
 
 
+# DESIGN-GH-466-EDGE: https://www.cloudflare.com/ips-v4 및 https://www.cloudflare.com/ips-v6
+# 승인한 목록을 설정과 함께 고정한다. 네트워크나 갱신 실패 시 신뢰 범위를 넓히지 않는다.
+CF_RANGES = (
+    "173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 "
+    "108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 "
+    "162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 "
+    "2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 "
+    "2a06:98c0::/29 2c0f:f248::/32"
+)
+
+
+def visitor_pattern():
+    # 중복 헤더는 쉼표로 합쳐지는 원문 전체를 검사한다. IPv6의 ::는 한 번만 허용한다.
+    octet = "(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+    hextet = "[A-Fa-f0-9]{1,4}"
+    forms = ["[.]".join([octet] * 4), ":".join([hextet] * 8)]
+    for left in range(8):
+        prefix = ":".join([hextet] * left) + "::"
+        suffix = "(" + hextet + "(:" + hextet + "){0," + str(6 - left) + "})?" if left < 7 else ""
+        forms.append(prefix + suffix)
+    return "^(" + "|".join(forms) + ")$"
+
+
+# Caddy 2.11.9는 인증서가 없어도 빈 바이트의 지문을 반환한다. verify_if_given과 함께
+# 실제 DER 인증서(SEQUENCE로 시작하는 비어 있지 않은 값)의 존재를 검사한다.
+API_CADDYFILE = """{
+\tadmin off
+\tauto_https off
+\tservers {
+\t\tprotocols h1 h2
+\t\tstrict_sni_host on
+\t}
+}
+
+api.{$QELLO_TLS_DOMAIN} {
+\ttls /data/api-tls/current/fullchain.pem /data/api-tls/current/privkey.pem {
+\t\tprotocols tls1.2 tls1.3
+\t\tclient_auth {
+\t\t\tmode verify_if_given
+\t\t\ttrust_pool file /data/api-tls/client-ca.pem
+\t\t}
+\t}
+\t@edge remote_ip EDGE_RANGES
+\t@unexpected {
+\t\tnot remote_ip EDGE_RANGES
+\t\tvars_regexp outside {http.request.tls.client.certificate_der_base64} ^M[A-Za-z0-9+/=]+$
+\t}
+\t@missing not vars_regexp inside {http.request.tls.client.certificate_der_base64} ^M[A-Za-z0-9+/=]+$
+\t@invalid expression `!{http.request.header.CF-Connecting-IP}.matches('VISITOR_PATTERN')`
+\troute {
+\t\theader >Cache-Control "no-store"
+\t\trespond @unexpected 403
+\t\tvars visitor {remote_host}
+\t\troute @edge {
+\t\t\trespond @missing 403
+\t\t\trespond @invalid 403
+\t\t\tvars visitor {http.request.header.CF-Connecting-IP}
+\t\t}
+\t\trequest_header -CF-*
+\t\trequest_header -X-Forwarded-*
+\t\trequest_header -X-Real-IP
+\t\trequest_header -True-Client-IP
+\t\trequest_header -Forwarded
+\t\treverse_proxy app:8080 {
+\t\t\theader_up X-Forwarded-For {http.vars.visitor}
+\t\t}
+\t}
+}
+""".replace("EDGE_RANGES", CF_RANGES).replace("VISITOR_PATTERN", visitor_pattern())
+
+
 def run(args, data=None):
     return subprocess.run(args, input=data, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=CLEAN_ENV, check=True).stdout
@@ -475,11 +546,11 @@ def verify_caddy_mount(domain, caddyfile):
     return cid
 
 
-TlsState = namedtuple("TlsState", "domain dual legacy cid identities")
+TlsState = namedtuple("TlsState", "domain dual api legacy cid identities")
 
 
-def tls_identities(dual):
-    names = TLS_NAMES + (("tls.dual",) if dual else ())
+def tls_identities(marker):
+    names = TLS_NAMES + ((marker,) if marker else ())
     identities = {}
     for name in names:
         info = (ROOT / name).lstat()
@@ -489,28 +560,32 @@ def tls_identities(dual):
 
 def installed_tls():
     dual = os.path.lexists(ROOT / "tls.dual")
-    if not dual and not any(os.path.lexists(ROOT / name) for name in TLS_NAMES):
+    api = os.path.lexists(ROOT / "tls.api")
+    if dual and api:
+        raise ValueError()
+    marker = "tls.api" if api else "tls.dual" if dual else None
+    if not marker and not any(os.path.lexists(ROOT / name) for name in TLS_NAMES):
         if caddy_id():
             raise ValueError()
-        return TlsState(None, False, False, None, {})
-    identities = tls_identities(dual)
+        return TlsState(None, False, False, False, None, {})
+    identities = tls_identities(marker)
     domain = validate_domain(checked_file(ROOT / "tls.env").decode().partition("=")[2].rstrip("\n"))
     files = tls_files(domain, ROOT / "tls.env")
-    if dual:
-        files["tls.dual"] = dual_domain(domain) + "\n"
-        files["Caddyfile"] = DUAL_CADDYFILE
+    if marker:
+        files[marker] = dual_domain(domain) + "\n"
+        files["Caddyfile"] = API_CADDYFILE if api else DUAL_CADDYFILE
     # #424 이전의 정확한 단일 구성만 루프백 게시로 업그레이드할 수 있다.
     override = '    ports: !override\n      - "127.0.0.1:8080:8080/tcp"\n'
     legacy_compose = files["compose.tls.yaml"].replace(override, "")
-    legacy = not dual and checked_file(ROOT / "compose.tls.yaml") == legacy_compose.encode()
+    legacy = not marker and checked_file(ROOT / "compose.tls.yaml") == legacy_compose.encode()
     if legacy:
         files["compose.tls.yaml"] = legacy_compose
     if any(checked_file(ROOT / name) != data.encode() for name, data in files.items()):
         raise ValueError()
     cid = verify_caddy_mount(domain, files["Caddyfile"])
-    if identities != tls_identities(dual):
+    if identities != tls_identities(marker):
         raise MountMismatch()
-    return TlsState(domain, dual, legacy, cid, identities)
+    return TlsState(domain, dual, api, legacy, cid, identities)
 
 
 def require_tls(expected):
@@ -523,7 +598,7 @@ def read_locked_tls():
     checked_file(lock_path)
     with lock_path.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if os.path.lexists(STATE / "pending.json"):
+        if any(os.path.lexists(STATE / name) for name in ("pending.json", "api-tls.pending")):
             return None
         return installed_tls()
 
@@ -538,6 +613,8 @@ def mount_diagnosis():
             return "INVALID"
         if current.legacy:
             return "LEGACY"
+        if current.api:
+            return "API_OK"
         return "DUAL_OK" if current.dual else "SINGLE_OK"
     except BlockingIOError:
         return "BUSY"
@@ -549,7 +626,7 @@ def mount_diagnosis():
 
 def dual_preflight():
     current = read_locked_tls()
-    if not current or current.dual or current.legacy:
+    if not current or current.dual or current.api or current.legacy:
         raise ValueError()
     dual_domain(current.domain)
     return DUAL_CADDYFILE
@@ -579,7 +656,7 @@ def start_tls(domain, identities):
     previous = caddy_id()
     run(compose(ROOT) + ["up", "-d", "--no-deps", "caddy"])
     current = installed_tls()
-    if current.domain != domain or current.dual or current.legacy or current.identities != identities:
+    if current.domain != domain or current.dual or current.api or current.legacy or current.identities != identities:
         raise MountMismatch()
     created = current.cid != previous
     for attempt in range(36):
@@ -635,8 +712,10 @@ def deploy(settings):
         os.fchmod(lock.fileno(), 0o600)
         os.fchown(lock.fileno(), 0, 0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.lexists(STATE / "api-tls.pending"):
+            raise ValueError()
         current = installed_tls()
-        dual = current.dual
+        preserve_proxy = current.dual or current.api
         for leftover in STATE.glob("stage-*"):
             if leftover.is_dir() and not leftover.is_symlink():
                 shutil.rmtree(leftover)
@@ -673,7 +752,7 @@ def deploy(settings):
             domain = validate_domain(ssm_value(
                 settings["region"],
                 settings.get("tls_domain_parameter") or settings["prefix"] + "/tls-domain"))
-        if dual and domain != current.domain:
+        if preserve_proxy and domain != current.domain:
             raise ValueError()
         # 단일 파일 bind의 inode를 지키기 위해 실제로 바뀌는 파일만 게시한다.
         changes = []
@@ -757,7 +836,7 @@ def deploy(settings):
         require_tls(current)
         password = run(["aws", "ecr", "get-login-password", "--region", settings["region"]])
         run(["docker", "login", "--username", "AWS", "--password-stdin", image.split("/", 1)[0]], password)
-        run(compose(work / "next", tls_stage) + ["pull", "app"] + (["caddy"] if domain and not dual else []))
+        run(compose(work / "next", tls_stage) + ["pull", "app"] + (["caddy"] if domain and not preserve_proxy else []))
         if settings.get("fresh", False):
             run(compose(work / "next", tls_stage) + ["pull", "db"])
         stage = "publish"
@@ -811,7 +890,10 @@ def deploy(settings):
             if changes and os.path.lexists(pending):
                 raise ValueError()
             require_tls(current)
-            if dual:
+            if current.api:
+                if not tls_ready(dual_domain(domain), True):
+                    raise ValueError()
+            elif current.dual:
                 # 병행 중에는 검증 실패 시에도 기존 호스트의 프록시를 재기동하지 않는다.
                 if not all([tls_ready(domain, True), tls_ready(dual_domain(domain), True)]):
                     raise ValueError()

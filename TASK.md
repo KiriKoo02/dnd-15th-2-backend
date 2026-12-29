@@ -1,30 +1,30 @@
-# GitHub Issue #469 Task Contract
+# GitHub Issue #468 Task Contract
 
-> Generated at: `2026-12-29T22:02:30+09:00`
+> Generated at: `2026-12-29T21:19:02+09:00`
 >
 > 이 파일은 현재 작업 브랜치의 계약이다. 저장소 전역 정책은 `AGENTS.md`를
 > 따른다.
 
 ## Work gate
 
-- Title: `infra: Cloudflare 단독 DNS-01 인증과 갱신 권한 분리 설계`
-- GitHub Issue: `#469`
-- Branch: `infra/gh-469-cloudflare-dns-auth`
+- Title: `infra: API 단독 TLS 구성과 프록시 신뢰 경계 및 인증서 복구 지원`
+- GitHub Issue: `#468`
+- Branch: `infra/gh-468-api-edge-guard`
 - Base branch: `main`
 
-- Design ID: `DESIGN-GH-469-DNS`
+- Design ID: `DESIGN-GH-468-EDGE` (DESIGN-GH-466-EDGE, #467)
 
 ## Objective
 
-- 외부 DNS 위임을 보류하고 공인 인증서 갱신 권한을 앱 서버에서 분리한다.
+- 모바일 API 전용 인증서와 신뢰 경계를 격리 환경에서 검증한다.
 
 ## Scope
 
-- 전용 Worker의 고정 TXT 처리, 권한과 비용, 앱 검증과 복구 조건
+- 앱 서버 초기화 템플릿, 인증서 교체 도구와 배포 검사, 통합 시험 및 절차서
 
 ## Explicit exclusions
 
-- 서버 및 DNS 변경, 토큰 발급, 유료 서비스, 운영 적용
+- 서버·DNS·IAM 변경, 인증서 실발급, 앱 수정, 리소스 추가·교체 및 배포
 - 인프라 apply, 배포, 프로덕션 변경은 별도 승인 없이는 실행하지 않는다.
 - Secret, 계정 식별자, 토큰, `.env` 값은 기록하지 않는다.
 
@@ -32,19 +32,21 @@
 
 | Area | Owner | Required review |
 | --- | --- | --- |
-| DNS 인증 설계 | 설계 담당 | 독립 보안·비용 검토 및 사람 승인 |
+| 런타임과 운영 도구 | 인프라 구현 | 독립 검증 |
+| 배포와 복구 시험 | 통합 시험 담당 | 독립 검증 |
 
 ## Existing user-owned changes
 
-- 최신 원격 기준 새 작업 트리에서 기존 변경 없음.
+- 최신 원격 기준 독립 작업 트리에 기존 변경 없음.
 
 ## Validation
 
 ```bash
 ./harness check
+./gradlew integrationTest --tests "*PushSecretDeploymentIntegrationTest*"
 git diff --check
 ```
 
 ## Completion criteria
 
-- 위험과 후속 검증 조건을 설계 PR에서 검토하고 실환경 적용을 분리한다.
+- 기존 설정 보존과 신규 모드의 실패·복귀 조건을 검증하고 남은 적용 조건을 명시한다.
