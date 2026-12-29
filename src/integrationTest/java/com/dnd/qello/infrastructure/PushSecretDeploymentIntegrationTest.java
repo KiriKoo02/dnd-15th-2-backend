@@ -53,6 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Source scenario: TEST-PLAN-GH-436-SEED-OFF-INT-001 through INT-008
  * Source scenario: TEST-PLAN-GH-436-SEED-OFF-TF-002 (I)
  * Source scenario: TEST-PLAN-GH-458-TLS-INT-001 through INT-004 (added 2026-12-29T17:04:56+09:00)
+ * Source scenario: TEST-PLAN-GH-462-MOUNT-INT-001 through INT-004 (added 2026-12-29T19:17:23+09:00)
  * </pre>
  */
 class PushSecretDeploymentIntegrationTest {
@@ -158,6 +159,12 @@ class PushSecretDeploymentIntegrationTest {
 			time.sleep = sleep
 			real_replace = os.replace
 			control = json.loads((root / "fixture.json").read_text())
+			def root_owned(info):
+			    if not control.get("wrong_owner"):
+			        return True
+			    target = (root / "Caddyfile").stat()
+			    return (info.st_dev, info.st_ino) != (target.st_dev, target.st_ino)
+			scope["root_owned"] = root_owned
 			failures = list(control.get("rename_failures", []))
 			def replace(source, destination):
 			    source, destination = Path(source), Path(destination)
@@ -296,23 +303,37 @@ class PushSecretDeploymentIntegrationTest {
 			    if args[0] == "login":
 			        assert sys.stdin.read().strip() == control["sentinel"]
 			        sys.exit(0)
+			    containers_path = root / "containers.json"
+			    containers = json.loads(containers_path.read_text()) if containers_path.exists() else {}
+			    if args[0] == "ps":
+			        assert args == ["ps", "-aq", "--no-trunc", "--filter", "label=com.docker.compose.project=qello",
+			                        "--filter", "label=com.docker.compose.service=caddy"]
+			        print(containers.get("caddy", {}).get("id", ""))
+			        sys.exit(0)
 			    if args[0] in ("inspect", "exec"):
-			        cid = json.loads((root / "containers.json").read_text())["caddy"]["id"]
+			        running = containers["caddy"]
+			        cid = running["id"]
 			        mount = root / "Caddyfile"
 			        if args[0] == "inspect":
 			            assert args[1] == "--format" and args[-1] == cid
 			            command = ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
 			            if control.get("resume"):
 			                command.append("--resume")
-			            finish([cid, not control.get("stopped"), control["mounted_domain"], str(mount), False,
+			            domain = control.get("mounted_domain", running["domain"])
+			            finish([cid, not control.get("stopped"), domain, str(mount), False,
 			                    "caddy", command])
 			        assert args[1] == cid and args[-1] == "/etc/caddy/Caddyfile"
 			        if control.get("stale_mount"):
 			            mount = root / "old-Caddyfile"
 			        if args[2] == "stat":
 			            assert args[3:-1] == ["-Lc", "%d:%i"]
-			            info = mount.stat()
-			            print(str(info.st_dev) + ":" + str(info.st_ino))
+			            if control.get("stale_mount"):
+			                info = mount.stat()
+			                print(str(info.st_dev) + ":" + str(info.st_ino))
+			            elif (root / "drift-after-pull").exists():
+			                print("0:0")
+			            else:
+			                print(running["identity"])
 			        else:
 			            assert args[2:-1] == ["cat"]
 			            sys.stdout.buffer.write(mount.read_bytes() + (b"# drift" if control.get("changed_content") else b""))
@@ -337,8 +358,8 @@ class PushSecretDeploymentIntegrationTest {
 			        sys.exit(result.returncode)
 			    # Caddy 컨테이너 수명만 모사한다. Compose처럼 서비스 정의(env_file 값 포함)가 바뀌거나
 			    # 컨테이너가 없을 때만 새로 만들고, caddy_recreate로 재생성 여부를 강제할 수 있다.
-			    containers_path = root / "containers.json"
-			    containers = json.loads(containers_path.read_text()) if containers_path.exists() else {}
+			    if "pull" in args and control.get("drift_after_pull"):
+			        (root / "drift-after-pull").touch()
 			    if "ps" in args:
 			        assert args[-4:] == ["ps", "-a", "-q", "caddy"], args
 			        print(containers.get("caddy", {}).get("id", ""))
@@ -353,7 +374,11 @@ class PushSecretDeploymentIntegrationTest {
 			        forced = control.get("caddy_recreate")
 			        if current is None or forced is True or (forced is None and current["fingerprint"] != fingerprint):
 			            containers["serial"] = containers.get("serial", 0) + 1
-			            containers["caddy"] = {"id": format(containers["serial"], "064x"), "fingerprint": fingerprint}
+			            info = (root / "Caddyfile").stat()
+			            containers["caddy"] = {
+			                "id": format(containers["serial"], "064x"), "fingerprint": fingerprint,
+			                "identity": str(info.st_dev) + ":" + str(info.st_ino),
+			                "domain": (root / "tls.env").read_text().strip().split("=", 1)[1]}
 			            containers_path.write_text(json.dumps(containers))
 			        sys.exit(0)
 			    if "up" in args and args[-1] == "app" and control.get("track_app"):
@@ -556,11 +581,11 @@ class PushSecretDeploymentIntegrationTest {
 			        (self.root / "host-sleeps.jsonl").unlink(missing_ok=True)
 
 			    def safe_domain(self, result, domain):
-			        # 도메인 원문과 고유 label은 tls.env·tls.dual, 가짜 SSM 저장소, 가짜 도구 호출 기록에만 허용한다.
+			        # 도메인 원문과 고유 label은 tls.env·tls.dual, 모의 컨테이너, 가짜 SSM 저장소, 가짜 도구 호출 기록에만 허용한다.
 			        label = domain.split(".", 1)[0]
 			        for text in (result.stdout, result.stderr):
 			            assert domain not in text and label not in text, "domain leaked in output"
-			        allowed = {"tls.env", "tls.dual", "fixture.json", "effects.jsonl"}
+			        allowed = {"tls.env", "tls.dual", "fixture.json", "effects.jsonl", "containers.json"}
 			        for file in self.root.rglob("*"):
 			            if file.is_file() and file.relative_to(self.root).as_posix() not in allowed:
 			                assert label.encode() not in file.read_bytes(), "domain leaked in " + str(file)
@@ -732,6 +757,8 @@ class PushSecretDeploymentIntegrationTest {
 			        (host.root / name).chmod(0o600)
 			    # 가짜 docker가 Caddy를 1단계 파일로 만든 컨테이너로 보게 한다.
 			    containers = json.loads((host.root / "containers.json").read_text())
+			    info = (host.root / "Caddyfile").stat()
+			    containers["caddy"].update(domain=domain, identity=str(info.st_dev) + ":" + str(info.st_ino))
 			    containers["caddy"]["fingerprint"] = hashlib.sha256(
 			        (files["tls.env"] + compose_tls).encode()).hexdigest()
 			    (host.root / "containers.json").write_text(json.dumps(containers))
@@ -769,6 +796,8 @@ class PushSecretDeploymentIntegrationTest {
 			        (state / "previous.json").write_text(json.dumps(backup))
 			        (state / "previous.json").chmod(0o600)
 			    (host.root / "containers.json").write_text(json.dumps({"caddy": {"id": "legacy"}}))
+			    (host.root / ".runtime").mkdir(mode=0o700, exist_ok=True)
+			    (host.root / ".runtime/lock").touch(mode=0o600)
 			    write_stage1_tls(host, loopback=True)
 			    app = host.effective(tls=True)["services"]["app"]
 			    actual = app["environment"]
@@ -1840,7 +1869,6 @@ class PushSecretDeploymentIntegrationTest {
 
 			def prepared(name, parallel=False):
 			    host = Sandbox(name)
-			    host.control["mounted_domain"] = fixture_domain
 			    success(host.deploy(image_a))
 			    path = host.root / "Caddyfile"
 			    assert path.read_text() == single
@@ -1884,6 +1912,166 @@ class PushSecretDeploymentIntegrationTest {
 			        for domain in (fixture_domain, api_domain)]
 			""";
 
+	private static final String MOUNT_GUARD = """
+			def tls_identity(host):
+			    result = {}
+			    for name in (*tls_names, "tls.dual"):
+			        path = host.root / name
+			        if path.exists():
+			            info = path.lstat()
+			            result[name] = (info.st_dev, info.st_ino, info.st_mode, info.st_mtime_ns, path.read_bytes())
+			    return result
+
+			def diagnose(host, expected):
+			    host.save()
+			    def state():
+			        paths = [p for p in (host.root / ".runtime").iterdir() if p.is_file()]
+			        return snapshot(host), tls_identity(host), {p.name: (p.stat().st_ino, p.read_bytes()) for p in paths}
+			    before, start = state(), len(host.events())
+			    result = host.host(runtime + chr(10) + "print(mount_diagnosis())")
+			    success(result)
+			    assert result.stdout == expected + chr(10) and not result.stderr, result.stdout
+			    assert state() == before
+			    for event in host.events()[start:]:
+			        assert event[0] == "docker" and event[1] in ("ps", "inspect", "exec")
+			        if event[1] == "exec":
+			            assert event[3] in ("cat", "stat")
+
+			def refuse(host, after_pull=False, rollback=False):
+			    before, start = snapshot(host), len(host.events())
+			    result = host.deploy(image_a if rollback else image_b, rollback=rollback)
+			    assert result.returncode == 1 and "FAILED" in result.stderr
+			    assert snapshot(host) == before
+			    events = host.events()[start:]
+			    assert any("pull" in event for event in events) == after_pull
+			    assert not any("up" in event or "restart" in event for event in events)
+			    assert not (host.root / ".runtime/pending.json").exists()
+			""";
+
+	@Test
+	@DisplayName("GH462-INT001: 단일 구성 반복 배포와 롤백은 TLS 파일의 내용과 inode 및 권한을 유지한다")
+	void mountGuardSingleDeployAndRollback() throws Exception {
+		run(DUAL_TLS + MOUNT_GUARD + """
+				host = prepared("mount-repeat")
+				original, cid = tls_identity(host), host.caddy_id()
+				assert set(original) == set(tls_names)
+				assert all(stat.S_IMODE(value[2]) == 0o600 for value in original.values())
+				for image, rollback in ((image_a, False), (image_b, False), (image_a, True)):
+				    success(host.deploy(image, rollback=rollback))
+				    assert tls_identity(host) == original and host.caddy_id() == cid
+				    assert host.effective(tls=True)["services"]["app"]["image"] == image
+				assert not host.docker_tail("restart")
+				diagnose(host, "SINGLE_OK")
+				""");
+	}
+
+	@Test
+	@DisplayName("GH462-INT002: 파일 손상·권한·링크·마운트 불일치와 게시 직전 변경 시 앱 교체 전에 멈춘다")
+	void mountGuardRejectsUnsafeState() throws Exception {
+		run(DUAL_TLS + MOUNT_GUARD + """
+				host = prepared("mount-reject")
+				success(host.deploy(image_c))
+				path = host.root / "Caddyfile"
+				for flag in ("wrong_owner", "changed_content", "stopped"):
+				    host.control[flag] = True
+				    refuse(host)
+				    del host.control[flag]
+				path.chmod(0o644)
+				refuse(host)
+				path.chmod(0o600)
+				path.write_text(single + "# drift")
+				refuse(host)
+				path.write_text(single)
+				link = host.root / "hardlink"
+				os.link(path, link)
+				refuse(host)
+				link.unlink()
+				path.rename(link)
+				path.symlink_to(link)
+				refuse(host)
+				path.unlink()
+				link.rename(path)
+				domain = host.root / "tls.env"
+				original = domain.read_bytes()
+				domain.write_text("QELLO_TLS_DOMAIN=other.example.test" + chr(10))
+				refuse(host)
+				domain.write_bytes(original)
+				host.control["drift_after_pull"] = True
+				refuse(host, after_pull=True)
+				refuse(host, rollback=True)
+				for name in tls_names:
+				    (host.root / name).unlink()
+				refuse(host)
+				""");
+	}
+
+	@Test
+	@DisplayName("GH462-INT003: 첫 설치 후 활성 마운트를 확인하고 기존 병행 설정을 재게시하지 않는다")
+	void mountGuardFreshAndDual() throws Exception {
+		run(DUAL_TLS + MOUNT_GUARD + """
+				for host in (Sandbox("mount-first-failure"), prepared("mount-rename-failure")):
+				    before, pair, cid = tls_identity(host), host.pair(), host.caddy_id()
+				    if before:
+				        host.control["parameters"]["tls-domain"] = "renamed.example.test"
+				    host.control["docker_failure"] = "up"
+				    failure(host.deploy(image_b), "start")
+				    assert host.docker_tail("up")[-1][-1] == "app"
+				    pending = host.root / ".runtime/pending.json"
+				    assert pending.exists() and json.loads(pending.read_text()) == pair
+				    assert tls_identity(host) == before and host.caddy_id() == cid
+				    del host.control["docker_failure"]
+				    host.control["aws_failure"] = True
+				    success(host.deploy(image_a, rollback=True))
+				    assert not pending.exists() and host.pair() == pair
+				    assert host.effective(tls=bool(before))["services"]["app"]["image"] == image_a
+				    assert tls_identity(host) == before and host.caddy_id() == cid
+				fresh = Sandbox("mount-fresh")
+				assert not tls_identity(fresh)
+				success(fresh.deploy())
+				assert_tls_deployment(fresh, fixture_domain, fresh.effective()["services"]["db"])
+				diagnose(fresh, "SINGLE_OK")
+				broken = Sandbox("mount-fresh-drift")
+				broken.control["changed_content"] = True
+				failure(broken.deploy(), "tls")
+				assert not broken.docker_tail("restart")
+				host = prepared("mount-dual", parallel=True)
+				before, start = tls_identity(host), len(host.events())
+				success(host.deploy(image_b))
+				assert tls_identity(host) == before
+				assert_proxy_untouched(host, start)
+				diagnose(host, "DUAL_OK")
+				""");
+	}
+
+	@Test
+	@DisplayName("GH462-INT004: 읽기 전용 진단은 복구 전후와 잠금 경합·미완료 상태를 구분한다")
+	void mountGuardReadOnlyDiagnosis() throws Exception {
+		run(DUAL_TLS + MOUNT_GUARD + """
+				host = prepared("mount-diagnosis")
+				path = host.root / "Caddyfile"
+				old = host.root / "old-Caddyfile"
+				path.rename(old)
+				shutil.copy2(old, path)
+				diagnose(host, "MOUNT_MISMATCH")
+				old.replace(path)
+				diagnose(host, "SINGLE_OK")
+				state = host.root / ".runtime"
+				with (state / "lock").open("rb") as lock:
+				    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+				    diagnose(host, "BUSY")
+				pending = state / "pending.json"
+				pending.write_text("{}")
+				diagnose(host, "PENDING")
+				pending.unlink()
+				path.chmod(0o644)
+				diagnose(host, "INVALID")
+				path.chmod(0o600)
+				diagnose(host, "SINGLE_OK")
+				write_stage1_tls(host)
+				diagnose(host, "LEGACY")
+				""");
+	}
+
 	@Test
 	@DisplayName("GH458-INT001: 단일 설정을 유지하며 검증된 기본 이름에서만 두 호스트 후보를 생성한다")
 	void dualTlsCandidateValidation() throws Exception {
@@ -1925,6 +2113,7 @@ class PushSecretDeploymentIntegrationTest {
 				preflight(host, True)
 				marker = host.root / "tls.dual"
 				marker.write_text(api_domain + chr(10))
+				marker.chmod(0o600)
 				preflight(host, False)
 				marker.unlink()
 				path.unlink()
@@ -2012,7 +2201,7 @@ class PushSecretDeploymentIntegrationTest {
 				assert host.docker_tail("up") == [["up", "-d", "--no-deps", "--force-recreate", "app"],
 				                                  ["up", "-d", "--no-deps", "caddy"]]
 				assert host.docker_tail("restart") == []
-				# 검증 단계의 Compose는 staging의 tls.env를 읽고, 게시 뒤에는 ROOT의 tls.env를 읽는다.
+				# 최초 설치의 후보 검증 단계에서는 staging의 tls.env를 읽는다.
 				configs = [event for event in host.events() if event[0] == "docker" and "config" in event
 				           and "compose.tls.yaml" in " ".join(event)]
 				staged = [event for event in configs if event[event.index("--env-file") + 1].endswith("/next/.env")]
@@ -2187,7 +2376,15 @@ class PushSecretDeploymentIntegrationTest {
 				assert probe_window() == 2 and host.sleeps() == [5]
 				events, probes = restart_order()
 				between = events[probes[0] + 1:probes[1]]
-				assert [event[-2:] for event in between if event[0] == "docker"] == [["restart", "caddy"]], between
+				changes = []
+				for event in between:
+				    assert event[0] == "docker"
+				    if event[1] == "exec":
+				        assert event[3] in ("stat", "cat")
+				    elif event[1] not in ("ps", "inspect"):
+				        assert event[1] == "compose"
+				        changes.append(event[-2:])
+				assert changes == [["restart", "caddy"]], between
 				# (b) 재생성됨 + 첫 probe 실패 뒤 성공: 재기동 0회.
 				restarts = len(host.docker_tail("restart"))
 				host.plan_probes(["fail", "ok"], recreate=True)
