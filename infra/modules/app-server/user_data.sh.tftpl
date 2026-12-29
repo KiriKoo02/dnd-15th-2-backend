@@ -124,6 +124,7 @@ COMPOSEEOF
 python3 - <<'PY_RUNTIME'
 # BEGIN QELLO RUNTIME
 import base64
+from collections import namedtuple
 from contextlib import ExitStack
 import fcntl
 import json
@@ -131,6 +132,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -348,18 +350,6 @@ def dual_domain(domain):
     return validate_domain("api." + domain)
 
 
-def stored_domain():
-    path = ROOT / "tls.env"
-    if not path.exists():
-        return None
-    os.chown(path, 0, 0)
-    path.chmod(0o600)
-    match = re.fullmatch(r"QELLO_TLS_DOMAIN=([^\r\n]*)\n", path.read_text(encoding="utf-8"))
-    if match is None:
-        raise ValueError()
-    return validate_domain(match[1])
-
-
 def tls_files(domain, env_path):
     quote = json.dumps
     return {
@@ -411,11 +401,6 @@ def stage_tls(directory, domain, env_path):
         secure_write(directory / name, data)
 
 
-def publish_tls(directory):
-    for name in TLS_NAMES:
-        os.replace(directory / name, ROOT / name)
-
-
 def verify_tls(config, domain):
     app = config["services"]["app"]
     caddy = config["services"]["caddy"]
@@ -440,14 +425,26 @@ def verify_tls(config, domain):
         raise ValueError()
 
 
-def container_id(service):
-    return run(compose(ROOT) + ["ps", "-a", "-q", service]).decode("utf-8").strip()
+def caddy_id():
+    # 중단된 앱 게시로 .env와 override가 맞지 않아도 기존 프록시를 식별한다.
+    return run(["docker", "ps", "-aq", "--no-trunc", "--filter", "label=com.docker.compose.project=qello",
+                "--filter", "label=com.docker.compose.service=caddy"]).decode().strip()
+
+
+def root_owned(info):
+    return info.st_uid == info.st_gid == 0
 
 
 def checked_file(path):
-    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600 or not root_owned(info)):
         raise ValueError()
     return path.read_bytes()
+
+
+class MountMismatch(ValueError):
+    pass
 
 
 def verify_caddy_mount(domain, caddyfile):
@@ -455,7 +452,7 @@ def verify_caddy_mount(domain, caddyfile):
     # inspect의 경로만으로 일치 판정을 내리지 않고 실제 마운트와 양쪽 내용을 대조한다.
     path = ROOT / "Caddyfile"
     target = "/etc/caddy/Caddyfile"
-    cid = container_id("caddy")
+    cid = caddy_id()
     if not cid or len(cid.split()) != 1:
         raise ValueError()
     fmt = ('{{if eq .Config.Image "' + CADDY_IMAGE + '"}}[{{json .Id}},{{json .State.Running}},'
@@ -473,46 +470,89 @@ def verify_caddy_mount(domain, caddyfile):
     content = run(cmd + ["cat", target])
     host = path.stat()
     if (mounted != f"{host.st_dev}:{host.st_ino}" or content != caddyfile.encode()
-            or checked_file(path) != content or container_id("caddy") != cid):
-        raise ValueError()
+            or checked_file(path) != content or caddy_id() != cid):
+        raise MountMismatch()
+    return cid
 
 
-def check_installed_tls(caddyfile):
-    domain = checked_file(ROOT / "tls.env").decode().partition("=")[2].rstrip("\n")
-    api = dual_domain(domain)
+TlsState = namedtuple("TlsState", "domain dual legacy cid identities")
+
+
+def tls_identities(dual):
+    names = TLS_NAMES + (("tls.dual",) if dual else ())
+    identities = {}
+    for name in names:
+        info = (ROOT / name).lstat()
+        identities[name] = (info.st_dev, info.st_ino)
+    return identities
+
+
+def installed_tls():
+    dual = os.path.lexists(ROOT / "tls.dual")
+    if not dual and not any(os.path.lexists(ROOT / name) for name in TLS_NAMES):
+        if caddy_id():
+            raise ValueError()
+        return TlsState(None, False, False, None, {})
+    identities = tls_identities(dual)
+    domain = validate_domain(checked_file(ROOT / "tls.env").decode().partition("=")[2].rstrip("\n"))
     files = tls_files(domain, ROOT / "tls.env")
-    if caddyfile == DUAL_CADDYFILE:
-        files["tls.dual"] = api + "\n"
-    elif os.path.lexists(ROOT / "tls.dual"):
-        raise ValueError()
-    files["Caddyfile"] = caddyfile
+    if dual:
+        files["tls.dual"] = dual_domain(domain) + "\n"
+        files["Caddyfile"] = DUAL_CADDYFILE
+    # #424 이전의 정확한 단일 구성만 루프백 게시로 업그레이드할 수 있다.
+    override = '    ports: !override\n      - "127.0.0.1:8080:8080/tcp"\n'
+    legacy_compose = files["compose.tls.yaml"].replace(override, "")
+    legacy = not dual and checked_file(ROOT / "compose.tls.yaml") == legacy_compose.encode()
+    if legacy:
+        files["compose.tls.yaml"] = legacy_compose
     if any(checked_file(ROOT / name) != data.encode() for name, data in files.items()):
         raise ValueError()
-    verify_caddy_mount(domain, caddyfile)
-    return domain
+    cid = verify_caddy_mount(domain, files["Caddyfile"])
+    if identities != tls_identities(dual):
+        raise MountMismatch()
+    return TlsState(domain, dual, legacy, cid, identities)
+
+
+def require_tls(expected):
+    if installed_tls() != expected:
+        raise MountMismatch()
+
+
+def read_locked_tls():
+    lock_path = STATE / "lock"
+    checked_file(lock_path)
+    with lock_path.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.lexists(STATE / "pending.json"):
+            return None
+        return installed_tls()
+
+
+def mount_diagnosis():
+    # DESIGN-GH-460-MOUNT: 파일이나 잠금을 생성하지 않고 고정된 판정만 노출한다.
+    try:
+        current = read_locked_tls()
+        if current is None:
+            return "PENDING"
+        if not current.domain:
+            return "INVALID"
+        if current.legacy:
+            return "LEGACY"
+        return "DUAL_OK" if current.dual else "SINGLE_OK"
+    except BlockingIOError:
+        return "BUSY"
+    except MountMismatch:
+        return "MOUNT_MISMATCH"
+    except Exception:
+        return "INVALID"
 
 
 def dual_preflight():
-    # DESIGN-GH-458-DUAL: 후보만 반환한다. 최초 전환이나 잠금 파일 생성은 허용하지 않는다.
-    lock_path = STATE / "lock"
-    if lock_path.is_symlink() or not lock_path.is_file():
+    current = read_locked_tls()
+    if not current or current.dual or current.legacy:
         raise ValueError()
-    with lock_path.open("rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if (STATE / "pending.json").exists():
-            raise ValueError()
-        check_installed_tls(CADDYFILE)
-        return DUAL_CADDYFILE
-
-
-def installed_dual_domain():
-    # Caddyfile만 단일 구성으로 교체되거나 병행 표시만 유실된 경우 자동 복귀를 차단한다.
-    if os.path.lexists(ROOT / "tls.dual"):
-        return check_installed_tls(DUAL_CADDYFILE)
-    if any(os.path.lexists(ROOT / name) for name in TLS_NAMES):
-        if checked_file(ROOT / "Caddyfile") != CADDYFILE.encode():
-            raise ValueError()
-    return None
+    dual_domain(current.domain)
+    return DUAL_CADDYFILE
 
 
 def tls_ready(domain, strict=False):
@@ -532,19 +572,24 @@ def tls_ready(domain, strict=False):
     return code == b"200" and isinstance(status, dict) and status.get("status") == "UP"
 
 
-def start_tls(domain):
+def start_tls(domain, identities):
     CADDY_DATA.mkdir(mode=0o700, exist_ok=True)
     os.chown(CADDY_DATA, 0, 0)
     CADDY_DATA.chmod(0o700)
-    previous = container_id("caddy")
+    previous = caddy_id()
     run(compose(ROOT) + ["up", "-d", "--no-deps", "caddy"])
-    created = container_id("caddy") != previous
+    current = installed_tls()
+    if current.domain != domain or current.dual or current.legacy or current.identities != identities:
+        raise MountMismatch()
+    created = current.cid != previous
     for attempt in range(36):
         if tls_ready(domain):
+            require_tls(current)
             return
         if attempt == 0 and not created:
             # 설정이 같으면 컨테이너가 재생성되지 않아 발급 실패 뒤 backoff 중일 수 있다.
             # 실패한 검증 한도를 아끼려고 첫 probe가 실패했을 때 한 번만 재기동한다.
+            require_tls(current)
             run(compose(ROOT) + ["restart", "caddy"])
         if attempt < 35:
             time.sleep(5)
@@ -583,11 +628,15 @@ def deploy(settings):
             directory.mkdir(mode=0o700, exist_ok=True)
             os.chown(directory, 0, 0)
             directory.chmod(0o700)
-        lock = resources.enter_context((STATE / "lock").open("a"))
+        lock_path = STATE / "lock"
+        if os.path.lexists(lock_path):
+            checked_file(lock_path)
+        lock = resources.enter_context(lock_path.open("a"))
         os.fchmod(lock.fileno(), 0o600)
         os.fchown(lock.fileno(), 0, 0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        dual = installed_dual_domain()
+        current = installed_tls()
+        dual = current.dual
         for leftover in STATE.glob("stage-*"):
             if leftover.is_dir() and not leftover.is_symlink():
                 shutil.rmtree(leftover)
@@ -618,18 +667,24 @@ def deploy(settings):
         stage = "secrets"
         if rollback:
             # 롤백은 SSM을 조회하지 않고 기존 tls.env의 도메인을 그대로 쓴다. TLS 적용 전 호스트에는 없다.
-            domain = dual or stored_domain()
+            domain = current.domain
         else:
             # publish 전에 조회하고 검증해, 조회 실패가 기존 구성을 건드리지 않게 한다.
             domain = validate_domain(ssm_value(
                 settings["region"],
                 settings.get("tls_domain_parameter") or settings["prefix"] + "/tls-domain"))
-        tls_stage = None
-        if dual:
-            if domain != dual:
-                raise ValueError()
-            tls_stage = ROOT
-        elif domain is not None:
+        if dual and domain != current.domain:
+            raise ValueError()
+        # 단일 파일 bind의 inode를 지키기 위해 실제로 바뀌는 파일만 게시한다.
+        changes = []
+        if domain and not current.domain:
+            changes.extend(TLS_NAMES)
+        elif domain != current.domain:
+            changes.append("tls.env")
+        if current.legacy:
+            changes.append("compose.tls.yaml")
+        tls_stage = ROOT if domain else None
+        if changes:
             tls_stage = work / "tls"
             stage_tls(tls_stage, domain, tls_stage / "tls.env")
         if rollback:
@@ -699,30 +754,29 @@ def deploy(settings):
             elif app_env.get("QELLO_DB_PASSWORD") != values["QELLO_DB_PASSWORD"]:
                 raise ValueError()
         stage = "pull"
+        require_tls(current)
         password = run(["aws", "ecr", "get-login-password", "--region", settings["region"]])
         run(["docker", "login", "--username", "AWS", "--password-stdin", image.split("/", 1)[0]], password)
         run(compose(work / "next", tls_stage) + ["pull", "app"] + (["caddy"] if domain and not dual else []))
         if settings.get("fresh", False):
             run(compose(work / "next", tls_stage) + ["pull", "db"])
         stage = "publish"
-        if dual:
-            if check_installed_tls(DUAL_CADDYFILE) != dual:
-                raise ValueError()
-        elif domain is not None:
+        if changes:
             stage_tls(work / "live", domain, ROOT / "tls.env")
         stage_pair(work / "restore", before)
         secure_write(work / "pending.json", json.dumps(before, ensure_ascii=False))
+        require_tls(current)
         os.replace(work / "pending.json", pending)
         published = True
         publish(work / "next", chosen)
-        if domain and not dual:
-            publish_tls(work / "live")
-        if effective(ROOT, ROOT if domain is not None else None) != candidate_config:
+        # 앱 시작 실패·중단 시 pending 복구가 기존 마운트를 검증할 수 있어야 한다.
+        # TLS 변경은 앱 커밋까지 staging 경로만 사용하고 기존 프록시에 게시하지 않는다.
+        if effective(ROOT, tls_stage) != candidate_config:
             raise ValueError()
         stage = "start"
         if settings.get("fresh", False):
-            run(compose(ROOT) + ["up", "-d", "--wait", "db"])
-        run(compose(ROOT) + ["up", "-d", "--no-deps", "--force-recreate", "app"])
+            run(compose(ROOT, tls_stage) + ["up", "-d", "--wait", "db"])
+        run(compose(ROOT, tls_stage) + ["up", "-d", "--no-deps", "--force-recreate", "app"])
         stage = "health"
         for attempt in range(30):
             health = subprocess.run(["curl", "-fsS", "--max-time", "5",
@@ -750,16 +804,27 @@ def deploy(settings):
                 pending.unlink()
             except OSError:
                 print("[qello] runtime cleanup REQUIRED", file=sys.stderr)
-        # app 커밋 뒤의 별도 단계다. 실패해도 커밋과 백업은 되돌리지 않고 pending도 남기지 않아
-        # 다음 일반 배포와 rollback이 막히지 않는다(D-7 SEC-R2-01).
+        # 앱 커밋과 백업은 TLS 실패로 되돌리지 않는다(D-7 SEC-R2-01).
+        # 게시 중단으로 파일 일부만 바뀐 경우 #460에 따라 이후 자동 배포를 차단한다.
         if domain is not None:
             stage = "tls"
+            if changes and os.path.lexists(pending):
+                raise ValueError()
+            require_tls(current)
             if dual:
                 # 병행 중에는 검증 실패 시에도 기존 호스트의 프록시를 재기동하지 않는다.
                 if not all([tls_ready(domain, True), tls_ready(dual_domain(domain), True)]):
                     raise ValueError()
             else:
-                start_tls(domain)
+                identities = current.identities.copy()
+                for name in changes:
+                    source = work / "live" / name
+                    info = source.stat()
+                    identities[name] = (info.st_dev, info.st_ino)
+                    os.replace(source, ROOT / name)
+                if changes and effective(ROOT) != candidate_config:
+                    raise ValueError()
+                start_tls(domain, identities)
         else:
             print("[qello] runtime tls SKIPPED")
         print("[qello] runtime complete OK")
