@@ -3,6 +3,7 @@
  * Source scenario: TEST-PLAN-GH-404-SIGNUP-TERMS-CONSENT-INT-001 through INT-004, INT-006
  * Source scenario: TEST-PLAN-GH-448-TERMS-EFFECTIVE-DATE-INT-004
  * Source scenario: TEST-PLAN-GH-449-AGE-CONFIRMATION-INT-002 (added 2026-12-24T21:03:58+09:00)
+ * Source scenario: TEST-PLAN-GH-464-LINKS-INT-001 (added 2026-12-29T20:05:24+09:00)
  */
 package com.dnd.qello;
 
@@ -56,6 +57,7 @@ import com.dnd.qello.account.domain.AccountRole;
 import com.dnd.qello.auth.token.AccessTokenIssuer;
 import com.dnd.qello.terms.TermsProperties;
 import com.dnd.qello.terms.TermsRevision;
+import com.dnd.qello.terms.TermsSchedule;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -175,7 +177,7 @@ class SignupTermsConsentIntegrationTest extends PostgisContainerIntegrationTestS
 	}
 
 	@Test
-	@DisplayName("INT-004: 실제 YAML은 dev/local/test의 세 버전을 설정하고 default에서는 모두 미설정이다")
+	@DisplayName("INT-004, GH464-INT001: dev만 세 문서 링크를 제공하며 프로필별 버전·시행일·재동의 조건을 유지한다")
 	void profileFilesBindCurrentVersions() {
 		Instant now = Instant.parse("2026-12-24T00:00:00Z");
 		for (String profile : List.of("default", "dev", "local", "test")) {
@@ -184,17 +186,24 @@ class SignupTermsConsentIntegrationTest extends PostgisContainerIntegrationTestS
 					.run(context -> {
 						assertThat(context).hasNotFailed();
 						var terms = context.getBean(TermsProperties.class);
-						for (var schedule : List.of(terms.serviceSchedule(), terms.privacySchedule(),
-								terms.locationSchedule())) {
-							if (profile.equals("default")) {
-								assertThat(schedule.revisions()).isEmpty();
-							} else {
-								String expected = profile.equals("test") ? "test-v1" : "dev-v1";
-								assertThat(schedule.currentAt(now)).map(TermsRevision::version).contains(expected);
-							}
-						}
+						assertCurrentTerms(profile, terms.serviceSchedule(), "service", now);
+						assertCurrentTerms(profile, terms.privacySchedule(), "privacy", now);
+						assertCurrentTerms(profile, terms.locationSchedule(), "location", now);
 					});
 		}
+	}
+
+	private void assertCurrentTerms(String profile, TermsSchedule schedule, String document, Instant now) {
+		if (profile.equals("default")) {
+			assertThat(schedule.revisions()).isEmpty();
+			return;
+		}
+		boolean test = profile.equals("test");
+		String version = test ? "test-v1" : "dev-v1";
+		Instant effectiveAt = Instant.parse(test ? "2000-01-01T00:00:00Z" : "2026-12-10T00:00:00+09:00");
+		String url = profile.equals("dev") ? "https://qello.co.kr/policies/" + document + "/" : null;
+		assertThat(schedule.currentAt(now)).as("%s %s", profile, document)
+				.contains(new TermsRevision(version, effectiveAt, url, false));
 	}
 
 	@Test
