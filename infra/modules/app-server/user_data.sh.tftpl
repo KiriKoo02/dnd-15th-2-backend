@@ -208,6 +208,9 @@ CADDYFILE = "\n".join((
 )) + "\n"
 
 
+DUAL_CADDYFILE = CADDYFILE.replace("{$QELLO_TLS_DOMAIN} {", "{$QELLO_TLS_DOMAIN}, api.{$QELLO_TLS_DOMAIN} {")
+
+
 def run(args, data=None):
     return subprocess.run(args, input=data, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=CLEAN_ENV, check=True).stdout
@@ -339,6 +342,12 @@ def validate_domain(value):
     return value
 
 
+def dual_domain(domain):
+    if validate_domain(domain).startswith("api."):
+        raise ValueError()
+    return validate_domain("api." + domain)
+
+
 def stored_domain():
     path = ROOT / "tls.env"
     if not path.exists():
@@ -435,12 +444,92 @@ def container_id(service):
     return run(compose(ROOT) + ["ps", "-a", "-q", service]).decode("utf-8").strip()
 
 
-def tls_ready(domain):
+def checked_file(path):
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError()
+    return path.read_bytes()
+
+
+def verify_caddy_mount(domain, caddyfile):
+    # 단일 파일 bind는 호스트에서 rename한 뒤에도 예전 inode를 가리킬 수 있다.
+    # inspect의 경로만으로 일치 판정을 내리지 않고 실제 마운트와 양쪽 내용을 대조한다.
+    path = ROOT / "Caddyfile"
+    target = "/etc/caddy/Caddyfile"
+    cid = container_id("caddy")
+    if not cid or len(cid.split()) != 1:
+        raise ValueError()
+    fmt = ('{{if eq .Config.Image "' + CADDY_IMAGE + '"}}[{{json .Id}},{{json .State.Running}},'
+           '{{range .Config.Env}}{{if eq (index (split . "=") 0) "QELLO_TLS_DOMAIN"}}'
+           '{{json (slice . 17)}}{{end}}{{end}},'
+           '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "/etc/caddy/Caddyfile")}}'
+           '{{json .Source}},{{json .RW}}{{end}}{{end}},{{json .Path}},{{json .Args}}]{{end}}')
+    info = json.loads(run(["docker", "inspect", "--format", fmt, cid]))
+    # --resume 등 다른 설정을 읽는 실행 형태는 마운트가 같아도 거부한다.
+    args = ["run", "--config", target, "--adapter", "caddyfile"]
+    if info != [cid, True, domain, str(path), False, "caddy", args]:
+        raise ValueError()
+    cmd = ["docker", "exec", cid]
+    mounted = run(cmd + ["stat", "-Lc", "%d:%i", target]).decode().strip()
+    content = run(cmd + ["cat", target])
+    host = path.stat()
+    if (mounted != f"{host.st_dev}:{host.st_ino}" or content != caddyfile.encode()
+            or checked_file(path) != content or container_id("caddy") != cid):
+        raise ValueError()
+
+
+def check_installed_tls(caddyfile):
+    domain = checked_file(ROOT / "tls.env").decode().partition("=")[2].rstrip("\n")
+    api = dual_domain(domain)
+    files = tls_files(domain, ROOT / "tls.env")
+    if caddyfile == DUAL_CADDYFILE:
+        files["tls.dual"] = api + "\n"
+    elif os.path.lexists(ROOT / "tls.dual"):
+        raise ValueError()
+    files["Caddyfile"] = caddyfile
+    if any(checked_file(ROOT / name) != data.encode() for name, data in files.items()):
+        raise ValueError()
+    verify_caddy_mount(domain, caddyfile)
+    return domain
+
+
+def dual_preflight():
+    # DESIGN-GH-458-DUAL: 후보만 반환한다. 최초 전환이나 잠금 파일 생성은 허용하지 않는다.
+    lock_path = STATE / "lock"
+    if lock_path.is_symlink() or not lock_path.is_file():
+        raise ValueError()
+    with lock_path.open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if (STATE / "pending.json").exists():
+            raise ValueError()
+        check_installed_tls(CADDYFILE)
+        return DUAL_CADDYFILE
+
+
+def installed_dual_domain():
+    # Caddyfile만 단일 구성으로 교체되거나 병행 표시만 유실된 경우 자동 복귀를 차단한다.
+    if os.path.lexists(ROOT / "tls.dual"):
+        return check_installed_tls(DUAL_CADDYFILE)
+    if any(os.path.lexists(ROOT / name) for name in TLS_NAMES):
+        if checked_file(ROOT / "Caddyfile") != CADDYFILE.encode():
+            raise ValueError()
+    return None
+
+
+def tls_ready(domain, strict=False):
     # CA 검증을 켠 채 호스트의 443으로 보낸다. 도메인과 오류 원문은 출력하지 않는다.
-    probe = subprocess.run(["curl", "-fsS", "--max-time", "5", "--resolve", domain + ":443:127.0.0.1",
-                            "https://" + domain + "/actuator/health"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=CLEAN_ENV)
-    return probe.returncode == 0
+    args = ["curl", "-fsS", "--max-time", "5", "--resolve", domain + ":443:127.0.0.1",
+            "https://" + domain + "/actuator/health"]
+    if strict:
+        args += ["-w", "\n%" + "{http_code}"]
+    probe = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=CLEAN_ENV)
+    if not strict or probe.returncode:
+        return probe.returncode == 0
+    body, _, code = probe.stdout.rpartition(b"\n")
+    try:
+        status = json.loads(body)
+    except ValueError:
+        return False
+    return code == b"200" and isinstance(status, dict) and status.get("status") == "UP"
 
 
 def start_tls(domain):
@@ -498,6 +587,7 @@ def deploy(settings):
         os.fchmod(lock.fileno(), 0o600)
         os.fchown(lock.fileno(), 0, 0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        dual = installed_dual_domain()
         for leftover in STATE.glob("stage-*"):
             if leftover.is_dir() and not leftover.is_symlink():
                 shutil.rmtree(leftover)
@@ -528,14 +618,18 @@ def deploy(settings):
         stage = "secrets"
         if rollback:
             # 롤백은 SSM을 조회하지 않고 기존 tls.env의 도메인을 그대로 쓴다. TLS 적용 전 호스트에는 없다.
-            domain = stored_domain()
+            domain = dual or stored_domain()
         else:
             # publish 전에 조회하고 검증해, 조회 실패가 기존 구성을 건드리지 않게 한다.
             domain = validate_domain(ssm_value(
                 settings["region"],
                 settings.get("tls_domain_parameter") or settings["prefix"] + "/tls-domain"))
         tls_stage = None
-        if domain is not None:
+        if dual:
+            if domain != dual:
+                raise ValueError()
+            tls_stage = ROOT
+        elif domain is not None:
             tls_stage = work / "tls"
             stage_tls(tls_stage, domain, tls_stage / "tls.env")
         if rollback:
@@ -607,18 +701,21 @@ def deploy(settings):
         stage = "pull"
         password = run(["aws", "ecr", "get-login-password", "--region", settings["region"]])
         run(["docker", "login", "--username", "AWS", "--password-stdin", image.split("/", 1)[0]], password)
-        run(compose(work / "next", tls_stage) + ["pull", "app"] + (["caddy"] if domain is not None else []))
+        run(compose(work / "next", tls_stage) + ["pull", "app"] + (["caddy"] if domain and not dual else []))
         if settings.get("fresh", False):
             run(compose(work / "next", tls_stage) + ["pull", "db"])
         stage = "publish"
-        if domain is not None:
+        if dual:
+            if check_installed_tls(DUAL_CADDYFILE) != dual:
+                raise ValueError()
+        elif domain is not None:
             stage_tls(work / "live", domain, ROOT / "tls.env")
         stage_pair(work / "restore", before)
         secure_write(work / "pending.json", json.dumps(before, ensure_ascii=False))
         os.replace(work / "pending.json", pending)
         published = True
         publish(work / "next", chosen)
-        if domain is not None:
+        if domain and not dual:
             publish_tls(work / "live")
         if effective(ROOT, ROOT if domain is not None else None) != candidate_config:
             raise ValueError()
@@ -657,7 +754,12 @@ def deploy(settings):
         # 다음 일반 배포와 rollback이 막히지 않는다(D-7 SEC-R2-01).
         if domain is not None:
             stage = "tls"
-            start_tls(domain)
+            if dual:
+                # 병행 중에는 검증 실패 시에도 기존 호스트의 프록시를 재기동하지 않는다.
+                if not all([tls_ready(domain, True), tls_ready(dual_domain(domain), True)]):
+                    raise ValueError()
+            else:
+                start_tls(domain)
         else:
             print("[qello] runtime tls SKIPPED")
         print("[qello] runtime complete OK")
