@@ -8,6 +8,8 @@
  * Source scenario: TEST-PLAN-GH-381-LOCATION-CONSENT-UNIT-007
  * Extended at: 2026-12-23T14:07:54Z
  * Source scenario: TEST-PLAN-GH-435-LOCATION-USAGE-RECORD-UNIT-001
+ * Extended at: 2026-12-29T15:37:59+09:00
+ * Source scenario: TEST-PLAN-GH-452-PRESENCE-COUNTRY-UNIT-008 through UNIT-010
  */
 package com.dnd.qello.direction.service;
 
@@ -28,6 +30,7 @@ import com.dnd.qello.account.domain.Account;
 import com.dnd.qello.account.domain.AccountRole;
 import com.dnd.qello.account.domain.AccountStatus;
 import com.dnd.qello.account.repository.AccountRepository;
+import com.dnd.qello.account.repository.CountryCatalogRepository;
 import com.dnd.qello.direction.config.DirectionPresenceProperties;
 import com.dnd.qello.direction.consent.LocationConsent;
 import com.dnd.qello.direction.consent.LocationConsentAction;
@@ -40,6 +43,7 @@ import com.dnd.qello.direction.error.DirectionErrorCode;
 import com.dnd.qello.direction.error.DirectionException;
 import com.dnd.qello.direction.gate.LocationCollectionGate;
 import com.dnd.qello.direction.gate.LocationCollectionGateProperties;
+import com.dnd.qello.direction.geo.CountryResolver;
 import com.dnd.qello.direction.repository.ActiveUserPresenceRepository;
 import com.dnd.qello.direction.repository.LocationUsageRecordRepository;
 import com.dnd.qello.terms.TermsProperties;
@@ -48,6 +52,7 @@ import com.dnd.qello.terms.TermsRevision;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -61,6 +66,8 @@ class DirectionPresenceServiceTest {
 	private DirectionPresenceService service;
 	private LocationConsentRepository consentRepository;
 	private final LocationUsageRecordRepository usageRecords = mock(LocationUsageRecordRepository.class);
+	private final CountryResolver countryResolver = mock(CountryResolver.class);
+	private final CountryCatalogRepository countryCatalog = mock(CountryCatalogRepository.class);
 
 	@BeforeEach
 	void setUp() {
@@ -83,7 +90,7 @@ class DirectionPresenceServiceTest {
 				new DirectionPresenceProperties(TTL, BigDecimal.valueOf(100), Duration.ofSeconds(30),
 						Duration.ofMinutes(5)),
 				Clock.fixed(NOW, ZoneOffset.UTC),
-				gate, consent, usageRecords);
+				gate, consent, usageRecords, countryResolver, countryCatalog);
 	}
 
 	@Test
@@ -100,7 +107,7 @@ class DirectionPresenceServiceTest {
 				.hasFieldOrPropertyWithValue("errorCode", DirectionErrorCode.LOCATION_COLLECTION_DISABLED);
 		assertThat(presenceRepository.saved).isNull();
 		assertThat(accountRepository.reads).isZero();
-		verifyNoInteractions(consentRepository, usageRecords);
+		verifyNoInteractions(consentRepository, usageRecords, countryResolver);
 	}
 
 	@Test
@@ -112,10 +119,11 @@ class DirectionPresenceServiceTest {
 				.isInstanceOf(DirectionException.class)
 				.hasFieldOrPropertyWithValue("errorCode", DirectionErrorCode.LOCATION_CONSENT_REQUIRED);
 		assertThat(presenceRepository.accesses).isZero();
+		verifyNoInteractions(countryResolver);
 	}
 
 	@Test
-	@DisplayName("ACTIVE USER의 지역과 관측 시각 기준 TTL로 최신 위치를 저장한다")
+	@DisplayName("국가를 찾지 못한 위치는 계정의 지역과 관측 시각 기준 TTL로 저장한다")
 	void updatesPresenceWithServerOwnedRegionAndExpiration() {
 		boolean applied = service.update(1L, command(NOW.minusSeconds(60), BigDecimal.valueOf(100), false));
 
@@ -134,6 +142,31 @@ class DirectionPresenceServiceTest {
 				.hasFieldOrPropertyWithValue("errorCode", DirectionErrorCode.INVALID_VALUE_RANGE)
 				.hasFieldOrPropertyWithValue("field", "accuracyMeters");
 		assertThat(presenceRepository.saved).isNull();
+		verifyNoInteractions(countryResolver);
+	}
+
+	@Test
+	@DisplayName("좌표로 찾은 지원 국가를 저장하고 계정의 국가는 바꾸지 않는다")
+	void storesCountryResolvedFromLocation() {
+		when(countryResolver.resolve(37.5, 127)).thenReturn(Optional.of("JP"));
+		when(countryCatalog.existsCountry("JP")).thenReturn(true);
+
+		assertThat(service.update(1L, command(NOW, BigDecimal.ONE, true))).isTrue();
+
+		assertThat(presenceRepository.saved.getCoarseRegionCode()).isEqualTo("JP");
+		assertThat(accountRepository.account.getCountryCode()).isEqualTo("KR");
+		assertThat(accountRepository.account.getCoarseRegionCode()).isEqualTo("SERVER-REGION");
+	}
+
+	@Test
+	@DisplayName("지원 국가 목록에 없는 코드면 계정의 지역을 저장하고 갱신에 성공한다")
+	void fallsBackToAccountRegionForUnsupportedCountry() {
+		when(countryResolver.resolve(37.5, 127)).thenReturn(Optional.of("XK"));
+		when(countryCatalog.existsCountry("XK")).thenReturn(false);
+
+		assertThat(service.update(1L, command(NOW, BigDecimal.ONE, true))).isTrue();
+
+		assertThat(presenceRepository.saved.getCoarseRegionCode()).isEqualTo("SERVER-REGION");
 	}
 
 	@Test
@@ -149,6 +182,8 @@ class DirectionPresenceServiceTest {
 				command(NOW.minus(Duration.ofMinutes(5)).minusSeconds(1), BigDecimal.ONE, true)))
 				.isInstanceOf(DirectionException.class)
 				.hasFieldOrPropertyWithValue("errorCode", DirectionErrorCode.INVALID_TIME_ORDER);
+		// 허용된 두 요청에서만 국가를 찾는다.
+		verify(countryResolver, times(2)).resolve(37.5, 127);
 	}
 
 	@Test

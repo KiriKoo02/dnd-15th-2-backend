@@ -335,7 +335,7 @@ DBML은 `@dbml/core` **10.2.0**이 파싱할 수 있는 논리 설계다. 이 �
 Issue #115는 방향글 제출과 수신자 매칭 사이의 경계를 transactional outbox로 고정한다. 별도 `matching_job` 테이블은 만들지 않고 `outbox_event`의 `aggregate_type = 'DIRECTION_POST'`, `event_type = 'RECIPIENT_MATCH_REQUESTED'` 행 자체를 매칭 작업으로 취급한다.
 
 - `direction_post.request_fingerprint`는 정규화된 사용자 의도 입력의 `v1:SHA-256` 결과를 최대 80자로 저장한다. 기존 행은 nullable로 유지하며, 첫 idempotency 재시도에서 `direction_post`와 `post_audience`로 복원할 수 있는 경우에만 lazy backfill한다. 복원할 수 없는 legacy 행은 기존 결과를 반환하고 reconciliation 대상으로 남긴다.
-- fingerprint 입력은 `approvedQuestionId`, `schemeId`, `segmentKey`, `minDistanceMeters`, `maxDistanceMeters`, `coarseRegionCode`, `bodyText`다. sender, idempotency key, 서버 소유 시각(`submittedAt`, `expiresAt`)은 입력에 포함하지 않는다. 문자열은 NFC 정규화 후 바깥 Unicode whitespace만 trim하고, body 내부 whitespace와 식별자 대소문자는 보존한다.
+- fingerprint 입력은 `approvedQuestionId`, `schemeId`, `segmentKey`, `minDistanceMeters`, `maxDistanceMeters`, `bodyText`, `mediaIds`다. 이동하면 바뀌는 지역 코드와 sender, idempotency key, 서버 소유 시각(`submittedAt`, `expiresAt`)은 입력에 포함하지 않는다. 문자열은 NFC 정규화 후 바깥 Unicode whitespace만 trim하고, body 내부 whitespace와 식별자 대소문자는 보존한다.
 - matching event의 `match_round`는 해당 이벤트에만 필수이며 초기 제출은 `1`이다. retry/reclaim은 round를 증가시키지 않는다. `(aggregate_id, match_round, event_type)` partial unique index가 같은 post·round·event의 중복 작업을 막는다. `dedup_key`는 `direction-match:{postId}:{matchRound}:{eventType}`로 서버가 파생한다.
 - `outbox_event`의 `lease_owner`, `lease_expires_at`, `lease_generation`은 한 번의 claim/reclaim에서 함께 갱신한다. `lease_generation`은 성공마다 증가하는 fencing token이다. 완료·실패·dead 갱신은 id, `PROCESSING`, owner, generation, 아직 만료되지 않은 lease를 모두 조건으로 사용해 stale worker의 갱신을 거절한다.
 - 매칭 payload에는 `postId`, `matchRound`, `eventType`, `requestFingerprint`와 재조회에 필요한 coarse 식별자만 저장한다. `post_audience.origin_position_ciphertext`, `active_user_presence.position_ciphertext`와 복호화된 위도·경도, 정확 좌표를 복원할 수 있는 값은 payload에 넣지 않는다.
@@ -355,6 +355,7 @@ Issue #115는 방향글 제출과 수신자 매칭 사이의 경계를 transacti
 - ADR-0009와 V37은 정확 좌표를 `active_user_presence.position_ciphertext`와 `post_audience.origin_position_ciphertext`의 nullable `bytea`로 저장한다. 좌표 전용 AES-256-GCM 키를 사용하며 version·key ID·table/column 용도·행 ID를 AAD로 인증한다.
 - 앱만 좌표를 복호화한다. DB는 계정·만료·수신 허용·차단 조건과 정렬 자료를 한 snapshot으로 읽고, 앱은 GeographicLib WGS84로 거리·방위·역방위를 계산한다. 공간 GiST는 제거하며 후보를 미리 LIMIT하지 않는다.
 - 정확 좌표는 API 응답, 로그, 분석 이벤트, Outbox payload에 넣지 않는다. 외부에는 `distance_band`와 `coarse_region_code`만 나간다(불변식 13).
+- `active_user_presence.coarse_region_code`는 갱신한 좌표가 속한 국가다(#452). 국가를 찾지 못하면 `user_account.coarse_region_code`를 저장한다. 질문글은 제출 시점의 발신자 값을, `post_recipient.matched_region_code`와 답변은 매칭 시점의 수신자 값을 복사하며 이후 바꾸지 않는다. 경계 데이터와 예외는 `docs/country-boundaries.md`에 둔다.
 - `expires_at`이 지난 좌표는 후보 탐색에서 제외한다. 실제 보존·삭제 기간은 P07에서 확정한다.
 - V38(#395)과 좌표 파기 sweep은 만료(`expires_at`)가 지난 presence 행을 삭제하고, 질문글 `expires_at`이 지난 `post_audience.origin_position_ciphertext`를 NULL로 바꾼다. `active_user_presence_purge_idx(expires_at)`는 수신을 끈 행까지 담는 전체 인덱스이고, `post_audience_origin_purge_idx(post_id) WHERE origin_position_ciphertext IS NOT NULL`는 아직 원점이 남은 행만 담는다. 파기 기준과 최대 잔존 시간은 `docs/location-collection-gate.md` §6에 둔다.
 - 2안(coarse cell만 저장)과 3안(위치 참조 토큰)은 채택하지 않았다. `coarse_cell_id`와 `origin_cell_id`는 폐기하지 않고 선택적 보조 컬럼으로 남긴다.

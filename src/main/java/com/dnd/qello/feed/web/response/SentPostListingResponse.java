@@ -32,7 +32,7 @@ public record SentPostListingResponse(
 			@Schema(description = "이 질문글이 사용한 질문 문항의 텍스트") String questionText,
 			@Schema(description = "발신자가 추가로 쓴 본문") String bodyText,
 			@Schema(description = "첨부 이미지 목록. 첨부가 없거나 READY 상태가 아니면 빈 배열입니다") List<MediaResponse> media,
-			@Schema(description = "이 질문글을 보낼 때 기록된 발신자의 대략적 지역 코드") String coarseRegionCode,
+			@Schema(description = "이 질문글을 보낼 때의 지역 코드. 위치로 찾은 국가 코드이며, 찾지 못하면 가입 국가입니다.") String coarseRegionCode,
 			@Schema(description = "이 질문글을 제출한 시각") Instant submittedAt,
 			@Schema(description = "이 질문글이 만료되는 시각") Instant expiresAt,
 			@Schema(description = "이 질문글에 달린 답변 수") long answerCount,

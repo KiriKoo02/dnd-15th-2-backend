@@ -33,7 +33,7 @@ public record InboxListingResponse(
 			@Schema(description = "이 질문글이 사용한 질문 문항의 텍스트") String questionText,
 			@Schema(description = "발신자가 추가로 쓴 본문") String bodyText,
 			@Schema(description = "첨부 이미지 목록. 첨부가 없거나 READY 상태가 아니면 빈 배열입니다") List<MediaResponse> media,
-			@Schema(description = "발신자의 대략적인 지역 코드. 정확한 위치는 포함하지 않습니다") String senderCoarseRegionCode,
+			@Schema(description = "발신자가 질문을 보낼 때의 지역 코드. 위치로 찾은 국가 코드이며, 찾지 못하면 가입 국가입니다. 정확한 위치는 포함하지 않습니다") String senderCoarseRegionCode,
 			@Schema(description = "이 카드를 보는 수신자 기준으로 계산한 도착 방위각(도 단위). 화면의 방향 표시는 이 값을 씁니다") BigDecimal inboundBearingDegrees,
 			@Schema(description = "발신자와의 거리(미터). 근거리 구간에서는 null이고 대신 distanceBand가 채워집니다") Long distanceM,
 			@Schema(description = "근거리 구간일 때만 채워지는 거리 표시 문구. 그 외에는 null이고 대신 distanceM이 채워집니다") String distanceBand,
