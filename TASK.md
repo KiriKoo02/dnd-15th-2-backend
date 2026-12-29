@@ -1,36 +1,37 @@
-# GitHub Issue #449 Task Contract
+# GitHub Issue #452 Task Contract
 
-> Generated at: `2026-12-24T19:48:16+09:00`
+> Generated at: `2026-12-29T15:23:22+09:00`
 >
 > 이 파일은 현재 작업 브랜치의 계약이다. 저장소 전역 정책은 `AGENTS.md`를
 > 따른다.
 
 ## Work gate
 
-- Title: `가입 시 만 14세 이상 확인 검증과 기록`
-- GitHub Issue: `#449`
-- Branch: `feat/gh-449-age-confirmation`
-- Base branch: `main` (`origin/main` `cd87bbdb`)
-- Project: Qello Backend Roadmap #141 · P1 · In Progress · Feature
-- 착수 승인: 2026-12-24 Byuntil
-- 테스트 계획: `docs/test-plans/gh-449-TEST-PLAN-GH-449-AGE-CONFIRMATION.md` (2026-12-24 Byuntil 승인)
+- Title: `위치 갱신 좌표로 표시 국가 판별`
+- GitHub Issue: `#452`
+- Branch: `feat/gh-452-presence-country`
+- Base branch: `main` (`origin/main` `b4adc1f3`)
+- Project: Qello Backend Roadmap #141 · P1 · Todo · Feature
+- 브랜치 생성과 테스트 계획 작성 요청: 2026-12-29 Byuntil
+- 테스트 계획: `docs/test-plans/gh-452-TEST-PLAN-GH-452-PRESENCE-COUNTRY.md` (2026-12-29 Byuntil 승인, D1~D6 권장안 확정)
+- 구현 승인: 2026-12-29 Byuntil
 - 병합·배포 승인: 없음. 병합하면 test-server에 자동 배포되므로 따로 승인받는다.
 
 ## Objective
 
-만 14세 이상이라고 확인한 사람만 가입하게 하고, 확인한 시각을 계정에 남긴다.
+매칭에 쓰는 좌표로 국가를 판별해 질문과 답변의 표시 국가를 위치와 맞춘다.
 
 ## Scope
 
-- 가입 요청에 필수 필드 `ageOver14Confirmed`를 추가한다.
-- 값이 없거나 `null`·`false`면 새 코드 `AUT-VAL-009`(400)로 거부한다. 이미 등록된 기기 검사 다음, 약관·닉네임 검사 전에 확인한다.
-- V43에서 `user_account.age_over_14_confirmed_at TIMESTAMPTZ NULL`을 추가한다. 가입 요청을 받은 서버 시각을 계정 INSERT에 함께 저장하고 이후 바꾸지 않는다.
-- API 설명, OpenAPI 산출물, `docs/error-codes.md`, 데이터 모델 문서를 갱신한다.
+- 좌표로 국가 코드(ISO 3166-1 alpha-2)를 찾는 컴포넌트와 국가 경계 데이터를 서버에 추가한다. 좌표를 외부 API로 보내거나 DB에 평문으로 넘기지 않는다(ADR-0009).
+- `DirectionPresenceService.update`가 판별한 국가를 `active_user_presence.coarse_region_code`에 저장한다.
+- 국가를 찾지 못하거나 `region_code`에 없으면 `user_account.coarse_region_code`를 저장한다.
+- 데이터 모델 문서와 API 설명에 지역 코드의 바뀐 의미를 적고, 경계 데이터의 출처·버전·라이선스를 기록한다.
 
 ## Explicit exclusions
 
-- 생년월일 수집, 본인인증, 법정대리인 동의, 기존 계정의 확인 시각 소급 입력
-- 약관 동의 형식(`agreements`)과 약관 버전 변경
+- 도시 단위 표시, 국가별 매칭 제한, 안드로이드의 국가 코드 표시 방식
+- DB 스키마 변경, 기존 질문과 답변의 지역 코드 수정
 - 인프라 apply, 배포, 프로덕션 변경은 별도 승인 없이는 실행하지 않는다.
 - Secret, 계정 식별자, 토큰, `.env` 값은 기록하지 않는다.
 
@@ -38,8 +39,8 @@
 
 | Area | Owner | Required review |
 | --- | --- | --- |
-| 작업 계약, 테스트 계획, 독립 검토 | 오케스트레이터(Claude 세션) | 사람 승인 |
-| 소스, 테스트, migration, 문서 | 구현 터미널 | 독립 검토, PR 승인 |
+| 작업 계약, 테스트 계획 | Claude 세션 | 사람 승인 |
+| 소스, 테스트, 경계 데이터, 문서 | Claude 세션 | 독립 검토, PR 승인 |
 
 ## Existing user-owned changes
 
@@ -47,7 +48,7 @@
 
 ## 병합 조건
 
-- dnd-side-project/dnd-15th-2-android#56이 병합되고, 시험에 쓰는 앱이 그 버전으로 바뀐 뒤 병합한다. 먼저 병합하면 이전 앱의 가입이 모두 400으로 거부된다.
+- 위치로 판별한 국가를 다른 사용자에게 표시하는 것이 위치 약관에 포함되는지 사람이 확인한다. 현재 `UNKNOWN`이다.
 
 ## Validation
 
@@ -60,7 +61,10 @@ git diff --check
 
 ## Completion criteria
 
-- `true`로 가입하면 확인 시각이 저장된다.
-- 누락·`null`·`false`는 400이고 계정·자격증명·동의 이력이 생기지 않는다.
-- migration 후 기존 계정의 값은 null이다.
+- 서울, 도쿄, 뉴욕 좌표를 KR, JP, US로 판별한다.
+- 국경 근처, 섬, 날짜변경선 좌표의 판별 결과가 테스트 계획의 기대값과 같다.
+- 바다 위 좌표는 계정의 국가로 저장되고 위치 갱신이 성공한다.
+- 가입 국가와 위치가 다르면 새 질문과 답변의 지역 코드가 위치 기준 국가다.
+- 판별 실패 시 로그와 오류에 좌표가 없다.
+- 판별 시간과 메모리 사용량을 테스트 보고서에 기록한다.
 - Validation 명령이 통과한다.
