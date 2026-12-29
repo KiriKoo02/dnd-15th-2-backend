@@ -19,7 +19,7 @@ async function completionDigest(job) {
 }
 
 function validMessage({ action, domain, value, job, ts, nonce }, env) {
-  return (action === "present" || action === "cleanup") &&
+  return (action === "present" || action === "verify" || action === "cleanup") &&
     typeof domain === "string" && domain === env.API_DOMAIN &&
     ("_acme-challenge." + domain).length <= 253 &&
     /^api\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain) &&
@@ -116,7 +116,7 @@ export class Challenge {
         return state;
       });
       if (!job) return 409;
-      if (job.done) return 204;
+      if (job.done) return message.action === "cleanup" ? 204 : 409;
       return await this.reconcile(job, message.action);
     } catch {
       return 503;
@@ -153,6 +153,13 @@ export class Challenge {
   }
 
   async reconcile(job, action) {
+    // 검증은 게시 성공이 확정된 작업에만 허용한다. 응답이 유실된 생성 요청은 복구하지 않는다.
+    if (action === "verify" && (job.phase !== "present" ||
+        typeof job.id !== "string" || !id.test(job.id) ||
+        typeof job.comment !== "string" ||
+        !/^acme:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(job.comment))) {
+      return 409;
+    }
     // 생성 의도 기록 이전에는 외부 변경이 없으므로 조회 장애 중에도 잠금을 해제할 수 있다.
     if (job.phase === "checking" && action === "cleanup") return this.finish(job);
     const name = "_acme-challenge." + job.domain;
@@ -166,9 +173,14 @@ export class Challenge {
     const { result, result_info: page } = await this.dns(job, "GET", "?type=TXT&name=" + name + "&per_page=100");
     requireValid(Array.isArray(result) && result.every(valid) && result.length <= 100 &&
       (page.total_pages === 1 || (page.total_pages === 0 && !result.length)) &&
+      (page.page === undefined || page.page === 1) &&
+      (page.count === undefined || page.count === result.length) &&
       (page.total_count === undefined || page.total_count === result.length));
     const matches = result.filter((r) =>
       r.id === job.id || r.comment === job.comment || sameValue(r, job.value));
+
+    // 일회용 난수 외에는 작업 상태나 DNS 레코드를 변경하지 않는다.
+    if (action === "verify") return matches.length === 1 && owned(matches[0]) ? 204 : 409;
 
     if (job.phase === "checking") {
       if (matches.length) return 409;
