@@ -18,13 +18,14 @@ on:
         required: true
         type: string
       task:
-        description: 실행할 Gradle task. check는 Harness Policy test job과 같은 명령이고 test는 단위 테스트만 돈다
+        description: 실행할 Gradle task. check는 전체 검증, test는 단위 테스트, deploymentTest는 배포 테스트만 실행한다
         required: false
         default: check
         type: choice
         options:
           - check
           - test
+          - deploymentTest
       attempts:
         description: 설정마다 반복할 횟수(1~20)
         required: false
@@ -50,8 +51,8 @@ jobs:
           ATTEMPTS: ${{ inputs.attempts }}
         run: |
           case "$GRADLE_TASK" in
-            check|test) ;;
-            *) echo "::error::task must be check or test"; exit 1 ;;
+            check|test|deploymentTest) ;;
+            *) echo "::error::task must be check, test, or deploymentTest"; exit 1 ;;
           esac
           if ! [[ "$ATTEMPTS" =~ ^([1-9]|1[0-9]|20)$ ]]; then
             echo "::error::attempts must be an integer from 1 to 20"
@@ -105,7 +106,6 @@ jobs:
           terraform_version: "1.17.1"
           terraform_wrapper: false
 
-      # task가 check이면 Harness Policy test job과 같은 명령으로 잰다.
       - name: Run project tests
         env:
           GRADLE_TASK: ${{ inputs.task }}
@@ -129,7 +129,7 @@ jobs:
             echo "memory_mb=$(free -m | awk '/^Mem:/ {print $2}')"
           } > build/benchmark/meta.txt
 
-      # task가 test이면 integrationTest 결과와 가비지 컬렉션 로그는 없다. 경로 일부가 비어도 업로드는 계속된다.
+      # 단일 task 측정에는 다른 task의 XML과 GC 로그가 없다.
       - name: Upload measurement records
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -139,6 +139,7 @@ jobs:
             build/benchmark/
             build/test-results/test/*.xml
             build/test-results/integrationTest/*.xml
+            build/test-results/deploymentTest/*.xml
             build/gc/
             build/reports/profile/
           if-no-files-found: warn

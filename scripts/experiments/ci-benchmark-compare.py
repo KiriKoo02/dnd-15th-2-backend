@@ -25,8 +25,9 @@ import tempfile
 import xml.etree.ElementTree as ET
 from math import comb
 from pathlib import Path
+from typing import Final
 
-TASKS = (":integrationTest", ":test")
+TASKS: Final = (":integrationTest", ":test", ":deploymentTest")
 SIDES = ("base", "head")
 ALPHA = 0.05
 ROW_RE = re.compile(
@@ -92,13 +93,17 @@ def read_profile(artifact: Path) -> dict[str, float]:
 def read_junit(artifact: Path, task: str) -> dict:
     counts = {"tests": 0, "skipped": 0, "failures": 0, "errors": 0}
     names: set[str] = set()
+    skipped: set[str] = set()
     caches: dict[str, tuple[int, int]] = {}
     for path in sorted((artifact / "test-results" / task.lstrip(":")).glob("*.xml")):
         suite = ET.parse(path).getroot()
         for key in counts:
             counts[key] += int(suite.get(key, 0))
         for case in suite.iter("testcase"):
-            names.add(normalize_name(f"{case.get('classname')}#{case.get('name')}"))
+            name = normalize_name(f"{case.get('classname')}#{case.get('name')}")
+            names.add(name)
+            if case.find("skipped") is not None:
+                skipped.add(name)
         out = suite.findtext("system-out") or ""
         for match in CACHE_RE.finditer(out):
             size, miss = int(match["size"]), int(match["miss"])
@@ -107,6 +112,7 @@ def read_junit(artifact: Path, task: str) -> dict:
     return {
         "counts": counts,
         "names": names,
+        "skipped": skipped,
         # missCount is cumulative per JVM, so the largest value per cache is the number of contexts loaded.
         "contexts": sum(miss for _, miss in caches.values()) if caches else None,
         "max_cache_size": max((size for size, _ in caches.values()), default=None),
@@ -236,26 +242,48 @@ def summarize(jobs: list[dict]) -> int:
     consistent = len({j["gradle_task"] for j in jobs}) == 1
     if not consistent:
         print("Jobs ran different Gradle tasks.")
+    deployment_task = ":deploymentTest"
+    for job in jobs:
+        if job["gradle_task"] == deployment_task.lstrip(":") and (
+            not job["junit"][deployment_task]["counts"]["tests"] or deployment_task not in job["profile"]
+        ):
+            consistent = False
+            print(f"{job['artifact']}: missing {deployment_task} JUnit tests or profile timing")
     sides_differ = False
+    combined = {side: set() for side in SIDES}
+    combined_skipped = {side: set() for side in SIDES}
     for task in tasks:
         failed = sum(j["junit"][task]["counts"]["failures"] + j["junit"][task]["counts"]["errors"] for j in jobs)
-        counts, names = {}, {}
+        counts, names, skipped = {}, {}, {}
         for side in SIDES:
             side_counts = {tuple(sorted(j["junit"][task]["counts"].items())) for j in by_side[side]}
             side_names = {frozenset(j["junit"][task]["names"]) for j in by_side[side]}
+            side_skipped = {frozenset(j["junit"][task]["skipped"]) for j in by_side[side]}
             counts[side] = dict(next(iter(side_counts))) if len(side_counts) == 1 else None
             names[side] = next(iter(side_names)) if len(side_names) == 1 else None
-        if None in counts.values() or None in names.values():
+            skipped[side] = next(iter(side_skipped)) if len(side_skipped) == 1 else None
+        if None in counts.values() or None in names.values() or None in skipped.values():
             consistent = False
             print(f"{task}: MISMATCH between jobs of the same side failures+errors={failed}")
-        elif names["base"] == names["head"] and counts["base"] == counts["head"]:
-            print(f"{task}: same {counts['base']} failures+errors={failed}")
         else:
-            sides_differ = True
-            print(f"{task}: DIFFERS between sides base {counts['base']} head {counts['head']} "
-                  f"failures+errors={failed}")
-            print("\n".join(class_changes(names["base"], names["head"])))
+            for side in SIDES:
+                combined[side].update(names[side])
+                combined_skipped[side].update(skipped[side])
+            if (names["base"] == names["head"] and counts["base"] == counts["head"]
+                    and skipped["base"] == skipped["head"]):
+                print(f"{task}: same {counts['base']} failures+errors={failed}")
+            else:
+                sides_differ = True
+                print(f"{task}: DIFFERS between sides base {counts['base']} head {counts['head']} "
+                      f"failures+errors={failed}")
+                for line in class_changes(names["base"], names["head"]):
+                    print(line)
+                if skipped["base"] != skipped["head"]:
+                    print("  Skipped test names differ between sides.")
         consistent &= failed == 0
+    if consistent and sides_differ:
+        same_inventory = combined["base"] == combined["head"] and combined_skipped["base"] == combined_skipped["head"]
+        print(f"Overall test inventory (unique names and skips): {'same' if same_inventory else 'differs'}")
 
     print("\n== Durations (seconds, from --profile)")
     print("task | base median [min-max] | head median [min-max] | shift head-base [95% interval] | one-sided p")
@@ -290,7 +318,7 @@ def summarize(jobs: list[dict]) -> int:
 
     print("\n== Verdict")
     if not consistent:
-        print("Tests differ between jobs of the same side, failed, or ran different tasks; "
+        print("Tests differ between jobs of the same side, failed, ran different tasks, or lack measurement data; "
               "durations are not comparable.")
         return 1
     if sides_differ:
@@ -301,40 +329,55 @@ def summarize(jobs: list[dict]) -> int:
     return 0
 
 
-def _write_fixture(root: Path, side: str, attempt: int, seconds: float, only_test: bool = False,
-                   classes: tuple[str, ...] = ("A",)) -> None:
-    """One job's artifact; seconds is the integrationTest time, or the test time when only_test."""
+def _write_fixture(root: Path, side: str, attempt: int, seconds: float, *, gradle_task: str = "check",
+                   suites: dict[str, tuple[str, ...]] | None = None) -> None:
+    """Write a job artifact; seconds is for the requested task (integrationTest for check)."""
+    if suites is None:
+        suites = {"test": ("Unit",), "integrationTest": ("A",)} if gradle_task == "check" else {gradle_task: ("A",)}
+    measured_task = "integrationTest" if gradle_task == "check" else gradle_task
     artifact = root / f"benchmark-{side}-{attempt}"
     (artifact / "benchmark").mkdir(parents=True)
     (artifact / "benchmark" / "meta.txt").write_text(
-        f"side={side}\nattempt={attempt}\nsha={side * 10}\ntask={'test' if only_test else 'check'}\n")
+        f"side={side}\nattempt={attempt}\nsha={side * 10}\ntask={gradle_task}\n", encoding="utf-8")
     (artifact / "reports" / "profile").mkdir(parents=True)
     minutes, rest = divmod(seconds, 60)
-    measured = f'<td class="numeric">{int(minutes)}m{rest:.3f}s</td>'
+    measured = f"{int(minutes)}m{rest:.3f}s"
     (artifact / "reports" / "profile" / "profile-2026-10-08-00-00-00.html").write_text(
         '<tr>\n<td>Total Build Time</td>\n<td class="numeric">13m5.000s</td>\n</tr>\n'
-        + ("" if only_test else
-           f'<tr>\n<td class="indentPath">:integrationTest</td>\n{measured}\n<td></td>\n</tr>\n')
-        + '<tr>\n<td class="indentPath">:test</td>\n'
-        + (measured if only_test else '<td class="numeric">25.900s</td>') + "\n<td></td>\n</tr>\n"
+        + "".join(f'<tr>\n<td class="indentPath">:{task}</td>\n'
+                  f'<td class="numeric">{measured if task == measured_task else "25.900s"}</td>\n<td></td>\n</tr>\n'
+                  for task in suites),
+        encoding="utf-8",
     )
-    for task in ("test",) if only_test else ("test", "integrationTest"):
+    for task, classes in suites.items():
         (artifact / "test-results" / task).mkdir(parents=True)
+        cache_log = (
+            "<system-out>Spring test ApplicationContext cache statistics: [DefaultContextCache@1a "
+            "size = 1, maxSize = 32, parentContextCount = 0, hitCount = 3, missCount = 95, failureCount = 0]"
+            "</system-out>"
+        ) if task == "integrationTest" else ""
         for test_class in classes:
             (artifact / "test-results" / task / f"TEST-{test_class}.xml").write_text(
                 '<testsuite tests="2" skipped="0" failures="0" errors="0">'
                 f'<testcase classname="{test_class}" name="one"/><testcase classname="{test_class}" name="two"/>'
-                "<system-out>Spring test ApplicationContext cache statistics: [DefaultContextCache@1a "
-                "size = 1, maxSize = 32, parentContextCount = 0, hitCount = 3, missCount = 95, failureCount = 0]"
-                "</system-out></testsuite>"
+                f"{cache_log}</testsuite>",
+                encoding="utf-8",
             )
-    if only_test:
+    if "integrationTest" not in suites:
         return
     (artifact / "gc").mkdir()
     (artifact / "gc" / "integrationTest-1.log").write_text(
         "[2026-10-08T00:00:00.000+0000][1.0s][info][gc          ] GC(0) Pause Young (Normal) "
-        "(G1 Evacuation Pause) 245M->54M(512M) 8.123ms\n"
+        "(G1 Evacuation Pause) 245M->54M(512M) 8.123ms\n",
+        encoding="utf-8",
     )
+
+
+def _compare_fixture(root: Path) -> tuple[int, str]:
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        code = summarize(load(root))
+    return code, output.getvalue()
 
 
 def self_test() -> list[str]:
@@ -370,23 +413,65 @@ def self_test() -> list[str]:
         base = [j["profile"][":integrationTest"] for j in jobs if j["side"] == "base"]
         if mann_whitney_less(head, base) >= ALPHA:
             errors.append("clear speedup not detected")
+        code, text = _compare_fixture(root)
+        if code != 0 or "Integration test JVM" not in text or ":integrationTest: head is faster" not in text:
+            errors.append("check comparison")
     with tempfile.TemporaryDirectory() as tmp:
         # test task alone, 20 attempts per side, and head no longer runs class B
         root = Path(tmp)
         for attempt in range(1, 21):
-            _write_fixture(root, "base", attempt, 90 + attempt, only_test=True, classes=("A", "B"))
-            _write_fixture(root, "head", attempt, 75 + attempt, only_test=True)
+            _write_fixture(root, "base", attempt, 90 + attempt, gradle_task="test", suites={"test": ("A", "B")})
+            _write_fixture(root, "head", attempt, 75 + attempt, gradle_task="test")
         jobs = load(root)
         if len(jobs) != 40 or measured_tasks(jobs) != [":test"] or jobs[0]["gc"] is not None:
             errors.append("test-only fixture loading")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            code = summarize(jobs)
-        text = output.getvalue()
+        code, text = _compare_fixture(root)
         if code != 0 or "  - B: 2 tests\n" not in text or "+ " in text or "Integration test JVM" in text:
             errors.append("test-only comparison or class difference listing")
         if ":test: head is faster" not in text:
             errors.append("test-only speedup not detected")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for attempt in (1, 2):
+            _write_fixture(root, "base", attempt, 60 + attempt, gradle_task="deploymentTest")
+            _write_fixture(root, "head", attempt, 30 + attempt, gradle_task="deploymentTest")
+        code, text = _compare_fixture(root)
+        if (code != 0 or "Integration test JVM" in text
+                or ":deploymentTest: same {'errors': 0, 'failures': 0, 'skipped': 0, 'tests': 2}" not in text
+                or ":deploymentTest | 61.5 [61.0-62.0] n=2 | 31.5 [31.0-32.0] n=2" not in text):
+            errors.append("deploymentTest-only counts, durations or JVM statistics")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for attempt in (1, 2):
+            _write_fixture(root, "base", attempt, 600, suites={"test": ("Unit",), "integrationTest": ("A", "Deploy")})
+            _write_fixture(root, "head", attempt, 300,
+                           suites={"test": ("Unit",), "integrationTest": ("A",), "deploymentTest": ("Deploy",)})
+        code, text = _compare_fixture(root)
+        if (code != 0 or ":integrationTest: DIFFERS" not in text or ":deploymentTest: DIFFERS" not in text
+                or "  - Deploy: 2 tests" not in text or "  + Deploy: 2 tests" not in text
+                or "Overall test inventory (unique names and skips): same" not in text
+                or ":deploymentTest | no data" not in text):
+            errors.append("moving deployment tests between tasks")
+
+        path = root / "benchmark-head-1/test-results/deploymentTest/TEST-Deploy.xml"
+        original = path.read_text(encoding="utf-8")
+        for outcome in ("missing", "failure", "skipped"):
+            suite = ET.fromstring(original)
+            case = suite.findall("testcase")[0]
+            match outcome:
+                case "missing":
+                    suite.remove(case)
+                    suite.set("tests", "1")
+                case "failure":
+                    ET.SubElement(case, "failure")
+                    suite.set("failures", "1")
+                case "skipped":
+                    ET.SubElement(case, "skipped")
+                    suite.set("skipped", "1")
+            ET.ElementTree(suite).write(path, encoding="utf-8")
+            code, text = _compare_fixture(root)
+            if code != 1 or ":deploymentTest: MISMATCH between jobs of the same side" not in text:
+                errors.append(f"deployment test {outcome} in one attempt was not rejected")
     return errors
 
 

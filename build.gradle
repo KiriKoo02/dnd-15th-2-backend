@@ -276,7 +276,7 @@ tasks.register('integrationTest', Test) {
 		// 10,000행 합성 데이터 적재는 이 태스크가 아니라 별도 performanceTest에서만
 		// 돈다. check가 이 태스크에 의존하므로, 여기 포함하면 모든 로컬 커밋과 CI가
 		// 매번 그 적재 비용을 치른다(GH-127 TASK.md 결정).
-		excludeTags 'performance'
+		excludeTags 'performance', 'deployment'
 	}
 	shouldRunAfter tasks.named('test')
 
@@ -288,6 +288,33 @@ tasks.register('integrationTest', Test) {
 	doFirst {
 		gcLogDir.get().asFile.mkdirs()
 	}
+}
+
+// CI Benchmark run 52956103225에서 2와 4를 10회씩 비교해 정했다(GH-485).
+final int deploymentTestParallelism = 4
+tasks.register('deploymentTest', Test) {
+	description = 'Runs JUnit 5 deployment script tests.'
+	group = 'verification'
+	testClassesDirs = sourceSets.integrationTest.output.classesDirs
+	classpath = sourceSets.integrationTest.runtimeClasspath
+	useJUnitPlatform {
+		includeTags 'deployment'
+	}
+
+	inputs.files(
+		'infra/modules/app-server/user_data.sh.tftpl',
+		'.github/workflows/deploy-test-server.yml',
+		'infra/environments/dev/test-server/main.tf',
+		'infra/modules/app-server/main.tf',
+		'infra/modules/app-server/api_tls_rotate.py'
+	).withPathSensitivity(PathSensitivity.RELATIVE)
+
+	systemProperty 'junit.jupiter.execution.parallel.enabled', 'true'
+	systemProperty 'junit.jupiter.execution.parallel.mode.default', 'concurrent'
+	systemProperty 'junit.jupiter.execution.parallel.mode.classes.default', 'same_thread'
+	systemProperty 'junit.jupiter.execution.parallel.config.strategy', 'fixed'
+	systemProperty 'junit.jupiter.execution.parallel.config.fixed.parallelism', deploymentTestParallelism
+	systemProperty 'junit.jupiter.execution.parallel.config.fixed.max-pool-size', deploymentTestParallelism
 }
 
 tasks.register('performanceTest', Test) {
@@ -314,5 +341,5 @@ tasks.register('performanceTest', Test) {
 }
 
 tasks.named('check') {
-	dependsOn tasks.named('integrationTest')
+	dependsOn tasks.named('integrationTest'), tasks.named('deploymentTest')
 }

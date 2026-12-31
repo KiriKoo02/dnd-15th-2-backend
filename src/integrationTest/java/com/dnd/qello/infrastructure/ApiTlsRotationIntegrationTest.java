@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -17,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Source scenario: TEST-PLAN-GH-468-EDGE-INT-003
  * </pre>
  */
+@Tag("deployment")
 class ApiTlsRotationIntegrationTest {
 
 	@TempDir

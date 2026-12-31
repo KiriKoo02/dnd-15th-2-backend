@@ -3,8 +3,11 @@ package com.dnd.qello.infrastructure;
 import java.nio.file.Path;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 /**
  * <pre>
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
  * Source scenario: TEST-PLAN-GH-429-DB-PASSWORD-INT-01, INT-03, INT-04, REG-01, TF-01
  * </pre>
  */
+@Tag("deployment")
 class DbPasswordRotationIntegrationTest {
 
 	@TempDir
@@ -434,6 +438,7 @@ class DbPasswordRotationIntegrationTest {
 
 	@Test
 	@DisplayName("D-14 DB-01 / DB-02: 고정 PostGIS의 MD5 기본값에도 SCRAM 교체·복구와 비노출을 확인한다")
+	@ResourceLock(Resources.GLOBAL)
 	void dbRotationAuthenticatesAgainstPinnedPostgis() throws Exception {
 		run(PINNED_POSTGIS);
 	}
