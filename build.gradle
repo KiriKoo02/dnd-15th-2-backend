@@ -290,7 +290,8 @@ tasks.register('integrationTest', Test) {
 	}
 }
 
-final int deploymentTestParallelism = 2
+// CI Benchmark run 52956103225에서 2와 4를 10회씩 비교해 정했다(GH-485).
+final int deploymentTestParallelism = 4
 tasks.register('deploymentTest', Test) {
 	description = 'Runs JUnit 5 deployment script tests.'
 	group = 'verification'
